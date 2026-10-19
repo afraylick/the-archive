@@ -2561,6 +2561,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   const [showInbox, setShowInbox] = useState(true);
   const [inboxMessages, setInboxMessages] = useState<InboxMessage[]>([]);
   const [showMobileFilters, setShowMobileFilters] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchNotes, setSearchNotes] = useState(false);
   const [collapsedFilters, setCollapsedFilters] = useState({
@@ -3610,7 +3611,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
         </div>
       </header>
       <div className="mx-auto flex max-w-[1800px] flex-col gap-4 p-3 pb-56 sm:p-4 sm:pb-36 md:flex-row">
-        <LibrarySidebar playerVisible={Boolean(activeTrack)}>
+        <LibrarySidebar playerVisible={Boolean(activeTrack)} collapsed={sidebarCollapsed} activeFilterCount={activeFilterCount} onToggle={() => setSidebarCollapsed(previous => !previous)}>
           <div className="mb-4 grid grid-cols-[minmax(0,3fr)_minmax(0,1fr)] gap-2 md:block">
             <div className="relative min-w-0">
               <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2">
@@ -4027,7 +4028,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
           </div>
           </div>
         </LibrarySidebar>
-        <div className="min-w-0 flex-1 md:pl-4">
+        <div className={`min-w-0 flex-1 ${sidebarCollapsed ? '' : 'md:pl-4'}`}>
           {collectionId && <CollectionHeader id={collectionId} value={selectedCollection} user={currentUser} people={accountUsers} onChange={onCollectionChange}/>}
           {!collectionId && currentUser && <div className="mb-4 rounded border border-border/60 bg-muted/25 p-3">
             <div className="mb-3 flex items-center gap-1" role="group" aria-label={canViewActivity ? "Activity and inbox" : "Inbox"}>
