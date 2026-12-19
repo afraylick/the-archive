@@ -138,7 +138,7 @@ done
 stage "Stopping songie.service"
 cutover=1
 ctl stop songie.service
-stage "Verifying a stopped-service backup"
+stage "Verifying stopped-service metadata backup (media excluded)"
 ctl start songie-backup.service
 stage "Activating $release"
 activate "$release"

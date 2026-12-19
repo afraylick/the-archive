@@ -37,10 +37,25 @@ test('offline migration, verified backup and reverse export include post-cutover
   } finally { db.close(); }
   const backups = path.join(root, 'backups');
   fs.mkdirSync(backups);
-  execFileSync(process.execPath, ['scripts/backup-existing.mjs', backups, '--read-only'], {
-    env: { ARCHIVE_STORAGE_DIR: target, ARCHIVE_STORAGE_FORMAT: 'sqlite', ARCHIVE_ALLOWED_HOSTS: 'test', ARCHIVE_AUTH_SECRET: 'fixture-secret' },
+  fs.mkdirSync(path.join(target, 'transcoded'));
+  fs.writeFileSync(path.join(target, 'transcoded', 'audio.mp3'), 'cache');
+  const backup = () => execFileSync(process.execPath, ['scripts/backup-existing.mjs', backups, '--read-only'], {
+    stdio: 'pipe', env: { ARCHIVE_STORAGE_DIR: target, ARCHIVE_STORAGE_FORMAT: 'sqlite', ARCHIVE_ALLOWED_HOSTS: 'test', ARCHIVE_AUTH_SECRET: 'fixture-secret' },
   });
-  await convertStorage('json', path.join(backups, fs.readdirSync(backups)[0], 'data'), dest);
+  const stem = path.join(target, 'stems/two.zip');
+  fs.renameSync(stem, stem + '.missing');
+  assert.throws(backup, /Missing or unsafe/);
+  fs.renameSync(stem + '.missing', stem);
+  backup();
+  const snapshot = path.join(backups, fs.readdirSync(backups)[0], 'data');
+  assert.deepEqual(fs.readdirSync(snapshot).sort(), ['recordings.sqlite', 'storage-format.json', 'users.json']);
+  // Restore from two independent sources before checking every reference.
+  const restored = path.join(root, 'restored');
+  fs.cpSync(snapshot, restored, { recursive: true });
+  for (const folder of ['uploads', 'stems']) {
+    fs.cpSync(path.join(source, folder), path.join(restored, folder), { recursive: true });
+  }
+  await convertStorage('json', restored, dest);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(source, 'data.json'))), rows);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dest, 'data.json'))), [{ ...row, ratings: { adam: 4, member: 5 } }, rows[1]]);
   assert.deepEqual(fs.readFileSync(path.join(dest, 'users.json')), fs.readFileSync(path.join(source, 'users.json')));

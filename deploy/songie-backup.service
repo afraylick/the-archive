@@ -1,5 +1,5 @@
 [Unit]
-Description=Verified pre-update Songie backup
+Description=Verified pre-update Songie metadata backup
 RequiresMountsFor=/srv/songie/data /srv/songie/backups
 
 [Service]

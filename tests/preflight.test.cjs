@@ -23,7 +23,7 @@ test('deployment guard refuses missing mounts, credentials and missing audio', t
   assert.equal(check(), 0);
 });
 
-test('updater snapshots ratings, audio and split credentials, and rejects missing media', t => {
+test('updater snapshots ratings and split credentials without media, and rejects missing media', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'songie-snapshot-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const env = { ARCHIVE_STORAGE_DIR: path.join(dir, 'archive'), ARCHIVE_LEGACY_AUTH_DIR: path.join(dir, 'legacy'),
@@ -45,5 +45,12 @@ test('updater snapshots ratings, audio and split credentials, and rejects missin
   const snapshot = path.join(dest, complete[0]);
   assert.equal(fs.readFileSync(path.join(snapshot, 'data/data.json'), 'utf8'), records);
   assert.equal(fs.readFileSync(path.join(snapshot, 'legacy/users.json'), 'utf8'), user);
-  assert.equal(fs.readFileSync(path.join(snapshot, 'data/uploads/song.wav'), 'utf8'), 'audio');
+  assert.ok(!fs.existsSync(path.join(snapshot, 'data/uploads')));
+  assert.equal(fs.readFileSync(path.join(env.ARCHIVE_STORAGE_DIR, 'uploads/song.wav'), 'utf8'), 'audio');
+  const manifest = path.join(snapshot, 'manifest.json');
+  assert.equal(JSON.parse(fs.readFileSync(manifest)).scope, 'metadata');
+  const verify = () => spawnSync(process.execPath, ['scripts/verify-backup.mjs', path.join(snapshot, 'data'), '--check', manifest]).status;
+  assert.equal(verify(), 0);
+  fs.writeFileSync(path.join(snapshot, 'data/data.json'), '[]');
+  assert.equal(verify(), 1);
 });
