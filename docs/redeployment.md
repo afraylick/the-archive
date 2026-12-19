@@ -105,7 +105,13 @@ Verify login, access and recent edits on the export with compatible code before 
 
 Use a separate tunnel dedicated to Songie in the Debian VM. Keep the existing connector VM and its other routes intact. Reusing its tunnel token here would add a replica with different loopback destinations. A dedicated tunnel avoids that issue and avoids opening a trusted proxy listener between VMs.
 
-The updater assumes the initial release has already been installed and verified. Run it as the deployment account, separate from the service account. Keep /opt/songie and releases writable by the deployer only, with traversal for songie. Keep the storage and backups private. Grant the deployer membership in the songie group for assigning the cache group. Create /srv/songie/backups owned by songie with mode 0700. Give the service write access to the initial .next/cache. Install [songie-backup.service](../deploy/songie-backup.service) next to the main unit and reload systemd. Adjust both units for custom paths.
+The updater assumes the initial release has already been installed and verified. Run it as the deployment account, separate from the service account. Keep /opt/songie and releases writable by the deployer only, with traversal for songie. Keep the storage and backups private. Grant the deployer membership in the songie group for assigning the cache group. Install Debian's `acl` package. The updater sets default ACLs on .next/cache directories so the deployment account can remove app-created cache entries when a release expires. For the initial release, run the following as root after confirming the deployment account and cache path.
+
+```sh
+find /opt/songie/current/.next/cache -type d -exec setfacl -m u:songie-deploy:rwx,d:u:songie-deploy:rwx,d:o::--- {} +
+```
+
+Create /srv/songie/backups owned by songie with mode 0700. Give the service write access to the initial .next/cache. Install [songie-backup.service](../deploy/songie-backup.service) next to the main unit and reload systemd. Adjust both units for custom paths.
 
 Create /opt/songie/source as a full Git clone of the trusted repository with read-only credentials for the deployer. Ensure main includes the intended release and executable update.sh before using this command. Initial releases built from Git should contain a .revision file holding the exact commit ID. Leave it absent for an initial manually installed source package. The updater executes the code on main, so protect that branch and review changes before merging. It never pushes or modifies the checkout.
 
@@ -117,9 +123,16 @@ songie-deploy ALL=(root) NOPASSWD: /usr/bin/systemctl stop songie.service, /usr/
 
 ## Routine updates
 
-From /opt/songie/current run `./update.sh` as the deployment user. From a root console use `cd /opt/songie/current && runuser -u songie-deploy -- ./update.sh`. Updates leave /etc/caddy/Caddyfile and the firewall unchanged. Re-enter that directory after each update because the symlink has changed. Use `./update.sh --check` to prepare a candidate without stopping the service. Both commands skip an already installed revision.
+From /opt/songie/current run `./update.sh` as the deployment user. From a root console use `cd /opt/songie/current && runuser -u songie-deploy -- ./update.sh`. Updates leave /etc/caddy/Caddyfile and the firewall unchanged. Re-enter that directory after each update because the symlink has changed. Use `./update.sh --check` to test a temporary candidate without stopping the service. The check removes its build on exit. Both commands skip an already installed revision.
 
-The script fetches main, builds in a fresh directory, runs the production dependency check, tests, lint, build guard and disposable smoke test. The old site stays online during this phase. It stops the service to make and verify a metadata-only backup, atomically switches the release symlink, starts the service and checks the local API. The service stays offline while the script checks media references, copies metadata and verifies the copy. Use a persistent terminal such as tmux. Inspect the backup log with `journalctl -u songie-backup.service`. No backups or releases are automatically deleted. Monitor disk space and retain off-host backups.
+The script fetches main, builds in a fresh directory, runs the production dependency check, tests, lint, build guard and disposable smoke test. The old site stays online during this phase. It stops the service to make and verify a metadata-only backup, atomically switches the release symlink, starts the service and checks the local API. The service stays offline while the script checks media references, copies metadata and verifies the copy. Use a persistent terminal such as tmux. Inspect the backup log with `journalctl -u songie-backup.service`. Monitor disk space and retain off-host backups.
+
+### Automatic retention
+
+- After a successful health check, the updater keeps the active release and two prior working releases. It marks the release it just replaced with `.songie-retired`. Only matching Git revision directories with that marker can expire. Unmarked and manually installed releases are preserved.
+- Temporary check builds and failed builds are removed on exit when the previous site remains active. A failed rollback preserves the candidate for troubleshooting. A hard kill may leave an unmarked directory that needs manual review.
+- After publishing a verified metadata snapshot, the backup service keeps the new snapshot and the nine newest verified predecessors. This happens before activation, even if the later service restart fails. Full backups, incomplete directories, symlinks and unverified snapshots are excluded. Check the backup journal for deletions or warnings.
+- Cleanup failures are logged and do not roll back a healthy deployment. Keep space for one additional build and snapshot during each update. Retention does not affect live media, independent backups or the original installation.
 
 ### Metadata-only update snapshots
 

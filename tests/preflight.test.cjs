@@ -54,3 +54,34 @@ test('updater snapshots ratings and split credentials without media, and rejects
   fs.writeFileSync(path.join(snapshot, 'data/data.json'), '[]');
   assert.equal(verify(), 1);
 });
+
+test('backup rotation keeps ten verified snapshots and skips corrupt, pending, linked and full backups', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'songie-rotation-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const source = path.join(dir, 'source');
+  const dest = path.join(dir, 'backups');
+  fs.mkdirSync(dest);
+  fs.mkdirSync(path.join(source, 'uploads'), { recursive: true });
+  fs.writeFileSync(path.join(source, 'uploads', 'a.wav'), 'audio');
+  fs.writeFileSync(path.join(source, 'users.json'), '{"adam":"fixture"}');
+  fs.writeFileSync(path.join(source, 'data.json'), '[{"id":"a.wav"}]');
+  const run = () => spawnSync(process.execPath, ['scripts/backup-existing.mjs', dest, '--read-only'], {
+    env: { ARCHIVE_STORAGE_DIR: source, ARCHIVE_AUTH_SECRET: 'fixture', ARCHIVE_ALLOWED_HOSTS: 'test' },
+  }).status;
+  assert.equal(run(), 0);
+  const fresh = path.join(dest, fs.readdirSync(dest)[0]);
+  const snapshot = n => path.join(dest, 'metadata-2000-01-01T00:00:00.' + String(n).padStart(3,'0') + 'Z-abcdef');
+  for (let i = 0; i < 12; i++) fs.cpSync(fresh, snapshot(i), { recursive: true });
+  fs.mkdirSync(path.join(snapshot(0), 'data/uploads'));
+  fs.writeFileSync(path.join(snapshot(11), 'data/data.json'), '[]');
+  fs.symlinkSync(fresh, snapshot(12));
+  for (const name of ['.pending-abc123', '2026-01-01T00:00:00.000Z-abcdef']) fs.mkdirSync(path.join(dest, name));
+  fs.renameSync(path.join(source, 'uploads/a.wav'), path.join(source, 'uploads/b.wav'));
+  assert.equal(run(), 1);
+  assert.ok(fs.existsSync(snapshot(1)));
+  fs.renameSync(path.join(source, 'uploads/b.wav'), path.join(source, 'uploads/a.wav'));
+  assert.equal(run(), 0);
+  for (const i of [1, 2]) assert.ok(!fs.existsSync(snapshot(i)));
+  for (const i of [0, 3, 10, 11, 12]) assert.ok(fs.existsSync(snapshot(i)));
+  assert.equal(fs.readdirSync(dest).length, 15);
+});

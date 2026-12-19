@@ -38,3 +38,40 @@ fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(before), { flag
 const destination = path.join(parent, 'metadata-' + new Date().toISOString() + '-' + path.basename(dir).slice(-6));
 fs.renameSync(dir, destination);
 console.log('Verified metadata-only backup for', before.recordings, 'recordings (media excluded)', destination);
+
+// This service owns the private backup directory. Rotate only after publishing
+// a verified copy, always protecting that copy even if the clock moved back.
+async function pruneMetadata() {
+  const keep = 10;
+  const candidates = fs.readdirSync(parent, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && /^metadata-\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z-[a-zA-Z0-9]{6}$/.test(entry.name))
+    .map(entry => entry.name).filter(name => name !== path.basename(destination)).sort().reverse();
+  if (candidates.length < keep) return;
+  let verified = 1;
+  for (const name of candidates) {
+    const folder = path.join(parent, name);
+    try {
+      const entries = fs.readdirSync(folder, { withFileTypes: true });
+      if (!entries.every(e => e.name === 'manifest.json' ? e.isFile() :
+        ['data', 'legacy'].includes(e.name) && e.isDirectory())) continue;
+      const data = path.join(folder, 'data');
+      if (fs.readdirSync(data).some(file => mediaFolders.has(file))) continue;
+      const credentials = path.join(folder, 'legacy');
+      if (fs.existsSync(credentials) && !fs.readdirSync(credentials, { withFileTypes: true })
+        .every(e => e.isFile() && ['users.json', 'accounts.json'].includes(e.name))) continue;
+      const manifest = JSON.parse(fs.readFileSync(path.join(folder, 'manifest.json'), 'utf8'));
+      if (manifest.version !== 2 || manifest.scope !== 'metadata') continue;
+      const checked = await inspectBackup(data, { metadataOnly: true, requireMedia: false });
+      if (!isDeepStrictEqual({ ...checked, files: { ...checked.files } }, manifest)) {
+        throw new Error('Metadata manifest mismatch');
+      }
+      if (++verified <= keep) continue;
+      fs.rmSync(folder, { recursive: true });
+      console.log('Removed old metadata snapshot', name);
+    } catch {
+      console.warn('WARNING: Could not verify or remove snapshot', name);
+    }
+  }
+}
+try { await pruneMetadata(); }
+catch { console.warn('WARNING: Metadata cleanup incomplete. New backup verified.'); }

@@ -30,6 +30,13 @@ exec > >(stream_log) 2>&1
 stamp() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$*"; }
 stage() { step=$1; stamp "$step"; }
 cutover=0
+release=''
+discard_candidate() {
+  # Only this invocation's mktemp directory, and only with the old site active.
+  [[ -n "$release" && "$release" == "$base/releases/"* && -d "$release" && ! -L "$release" ]] || return 0
+  [[ ! -e "$release/data" && "$(cd "$base/current" && pwd -P)" == "$old" ]] || return 0
+  (cd "$base" && rm -rf -- "$release") && stamp "Removed temporary build $release"
+}
 finish() {
   local code=$?
   trap - EXIT
@@ -43,6 +50,9 @@ finish() {
     fi
   else
     stamp "SUCCESS"
+  fi
+  if (( ! cutover )); then
+    discard_candidate || stamp "WARNING: Could not remove temporary build $release"
   fi
   stamp "Finished in ${SECONDS}s. Log: $log"
   exit "$code"
@@ -69,12 +79,13 @@ if [[ -f current/.revision ]]; then
   [[ "$previous" != "$revision" ]] || { echo "Already current ($revision)."; exit 0; }
   git -C source merge-base --is-ancestor "$previous" "$revision" || die "History diverged. Review before updating."
 fi
+[[ "$revision" =~ ^[a-f0-9]{40}$ ]] || die "Expected a Git commit ID."
 stage "Preparing $revision"
 release=$(mktemp -d "$base/releases/${revision:0:12}.XXXXXXXX")
 chmod 755 "$release"
 git -C source archive "$revision" | tar -xf - -C "$release"
 cd "$release"
-[[ -x update.sh && -f scripts/backup-existing.mjs && -f lib/archive-db.mjs && ! -e data ]] || die "Invalid release layout."
+[[ -x update.sh && -f scripts/backup-existing.mjs && -f scripts/prune-releases.mjs && -f lib/archive-db.mjs && ! -e data ]] || die "Invalid release layout."
 for file in .env*; do
   [[ ! -e "$file" || "$file" == .env.example ]] || die "Refusing packaged environment files."
 done
@@ -95,10 +106,13 @@ stage "Preparing release permissions"
 mkdir -p .next/cache
 chgrp -R songie .next/cache
 chmod -R g+rwX .next/cache
+# The app creates nested cache directories with umask 077. Let the deployer
+# remove them later without granting it access to private archive data.
+find .next/cache -type d -exec setfacl -m "d:u:$(id -un):rwx,d:o::---" {} +
 echo "$revision" > .revision
 cd "$base"
 if [[ ${1:-} == --check ]]; then
-  echo "Checks passed. Site unchanged. Staged at $release"
+  echo "Checks passed. Site unchanged."
   exit 0
 fi
 ctl() { sudo -n /usr/bin/systemctl "$@"; }
@@ -125,6 +139,7 @@ healthy() {
 rollback() {
   echo "Update interrupted. Returning to $old without restoring or replacing data." >&2
   if ctl stop songie.service && activate "$old" && ctl start songie.service && healthy; then
+    cutover=0
     stamp "Rollback succeeded. Previous release is healthy."
   else
     stamp "Rollback failed. Check systemctl status songie.service."
@@ -147,5 +162,8 @@ ctl start songie.service
 stage "Checking local API health"
 healthy || die "New release failed the local API checks."
 cutover=0
+stage "Retaining the active release and two rollback releases"
+node "$old/scripts/prune-releases.mjs" "$old" "$release" ||
+  stamp "WARNING: Release cleanup incomplete. The new site is healthy."
 echo "Updated to $revision. Previous release retained at $old."
 echo "Use cd /opt/songie/current before the next update."
