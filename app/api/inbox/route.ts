@@ -1,9 +1,9 @@
-import { canReadRecording, canEditRecording } from '@/lib/archives';
-import fs from 'fs';
+import { canReadRecording, canEditRecording, readArchives, recordingArchiveId } from '@/lib/archives';
+import { getActiveRecord, getArchiveIndex } from '@/lib/archive-index';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser, getUserById } from '@/lib/auth';
 import { readInboxMessages, writeInboxMessages, type InboxMessage } from '@/lib/inbox';
-import { getDataFilePath, isSafeStorageId } from '@/lib/storage';
+import { isSafeStorageId } from '@/lib/storage';
 
 interface AudioFileRecord {
   id: string;
@@ -27,10 +27,12 @@ export async function GET(req: NextRequest) {
       return new Date(b.sentAt).getTime() - new Date(a.sentAt).getTime();
     });
 
-  const records = fs.existsSync(getDataFilePath()) ? JSON.parse(fs.readFileSync(getDataFilePath(), 'utf8')) as AudioFileRecord[] : [];
+  if (!inbox.length) return NextResponse.json({ inbox });
+  const records = getArchiveIndex().byId;
+  const archives = readArchives();
   return NextResponse.json({ inbox: inbox.map(message => {
-    const song = records.find(r => r.id === message.songId && !r.trashedAt);
-    return song && canReadRecording(song, user) ? { ...message, archiveId: (song as AudioFileRecord & { archiveId?: string }).archiveId || 'adam' } : { ...message, songName: 'Unavailable song', note: '', unavailable: true };
+    const song = records.get(message.songId);
+    return song && canReadRecording(song, user, archives) ? { ...message, archiveId: recordingArchiveId(song) } : { ...message, songName: 'Unavailable song', note: '', unavailable: true };
   }) });
 }
 
@@ -58,12 +60,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid song id' }, { status: 400 });
     }
 
-    const dataFile = getDataFilePath();
-    const songs = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8')) as AudioFileRecord[]
-      : [];
-    const song = songs.find(record => record.id === songId && !record.projectId && !record.trashedAt);
-    if (!song) {
+    const song = getActiveRecord(songId) as AudioFileRecord | undefined;
+    if (!song || song.projectId) {
       return NextResponse.json({ error: 'Song not found' }, { status: 404 });
     }
 

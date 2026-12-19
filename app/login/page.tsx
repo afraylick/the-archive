@@ -16,7 +16,7 @@ export default function LoginPage() {
       .then((data: { settings?: { archiveName?: string; legacyDefaults?: boolean } }) => {
         setArchiveName(data.settings?.archiveName || 'the archive');
         setUseLegacyLogo(Boolean(data.settings?.legacyDefaults));
-      });
+      }).catch(() => setError('Cannot reach the archive. Check your connection and try again.'));
   }, []);
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -24,24 +24,27 @@ export default function LoginPage() {
     setSubmitting(true);
     setError('');
 
-    const res = await fetch('/api/session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode }),
-    });
+    try {
+      const res = await fetch('/api/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode }),
+      });
 
-    if (res.ok) {
-      const requestedNextUrl = new URLSearchParams(window.location.search).get('next') || '/';
-      const nextUrl = requestedNextUrl.startsWith('/') && !requestedNextUrl.startsWith('//')
-        ? requestedNextUrl
-        : '/';
-      window.location.href = nextUrl;
-      return;
+      if (res.ok && res.headers.get('content-type')?.includes('application/json')) {
+        const requested = new URLSearchParams(window.location.search).get('next') || '/';
+        const target = new URL(requested.startsWith('/') ? requested : '/', window.location.origin);
+        window.location.replace(target.origin === window.location.origin ? target.href : '/');
+        return;
+      }
+
+      const data = await res.json().catch(() => null);
+      setError(data?.error || 'Login failed. Reload the page and try again.');
+    } catch {
+      setError('Cannot reach the archive. Check your connection and try again.');
+    } finally {
+      setSubmitting(false);
     }
-
-    const data = await res.json().catch(() => null);
-    setError(data?.error || 'Login failed');
-    setSubmitting(false);
   };
 
   return (
@@ -79,10 +82,13 @@ export default function LoginPage() {
             value={passcode}
             onChange={(event) => setPasscode(event.target.value)}
             className="mt-1 w-full rounded border border-border bg-background p-2 text-foreground"
+            autoComplete="current-password"
+            required
+            maxLength={1024}
             autoFocus
           />
         </label>
-        {error && <p className="mb-3 text-sm text-red-400">{error}</p>}
+        {error && <p role="alert" className="mb-3 text-sm text-red-400">{error}</p>}
         <button
           type="submit"
           disabled={submitting || !passcode}

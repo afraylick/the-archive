@@ -85,6 +85,83 @@ export async function receiveUpload(req: Request, limits: { files: number; fileB
 
 export function readUploadHeader(file: UploadedPart) {
   const fd = fs.openSync(file.path, 'r');
-  try { const bytes = Buffer.alloc(64); const length = fs.readSync(fd, bytes, 0, bytes.length, 0); return bytes.subarray(0, length); }
+  try { const bytes = Buffer.alloc(Math.min(file.size, 65536)); const length = fs.readSync(fd, bytes, 0, bytes.length, 0); return bytes.subarray(0, length); }
   finally { fs.closeSync(fd); }
+}
+
+const AUDIO_EXTENSIONS = new Set(['.aac', '.aif', '.aiff', '.flac', '.m4a', '.mp3', '.ogg', '.wav']);
+const AUDIO_MIME_TYPES = new Set([
+  'application/octet-stream',
+  'application/ogg',
+  'audio/aac',
+  'audio/aiff',
+  'audio/flac',
+  'audio/mp3',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/ogg',
+  'audio/vnd.wave',
+  'audio/wav',
+  'audio/wave',
+  'audio/x-aac',
+  'audio/x-aiff',
+  'audio/x-flac',
+  'audio/x-m4a',
+  'audio/x-wav',
+]);
+
+const hasAsciiAt = (buffer: Buffer, value: string, offset = 0) => (
+  buffer.length >= offset + value.length && buffer.subarray(offset, offset + value.length).toString('latin1') === value
+);
+
+const containsAscii = (buffer: Buffer, value: string, maxBytes = buffer.length) => (
+  buffer.subarray(0, Math.min(buffer.length, maxBytes)).indexOf(Buffer.from(value, 'ascii')) >= 0
+);
+
+const isSupportedAudioBuffer = (buffer: Buffer, extension: string) => {
+  if (buffer.length < 4) return false;
+
+  const hasFrameSync = buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
+  const isMp3 = hasAsciiAt(buffer, 'ID3') || (hasFrameSync && (buffer[1] & 0x06) !== 0);
+  const isAac = hasFrameSync && (buffer[1] & 0x06) === 0;
+  const isWav = (hasAsciiAt(buffer, 'RIFF') || hasAsciiAt(buffer, 'RF64')) && hasAsciiAt(buffer, 'WAVE', 8);
+  const isAiff = hasAsciiAt(buffer, 'FORM') && (hasAsciiAt(buffer, 'AIFF', 8) || hasAsciiAt(buffer, 'AIFC', 8));
+  const isFlac = hasAsciiAt(buffer, 'fLaC');
+  const isOggAudio = hasAsciiAt(buffer, 'OggS') && (
+    containsAscii(buffer, 'OpusHead', 65536) || containsAscii(buffer, 'vorbis', 65536)
+  );
+  const isMp4Container = hasAsciiAt(buffer, 'ftyp', 4);
+  const isM4a = isMp4Container && (
+    containsAscii(buffer, 'M4A ', 65536)
+    || containsAscii(buffer, 'mp4a')
+    || containsAscii(buffer, 'alac')
+    || containsAscii(buffer, 'isom') || containsAscii(buffer, 'mp42')
+  );
+
+  if (extension === '.mp3') return isMp3;
+  if (extension === '.wav') return isWav;
+  if (extension === '.aif' || extension === '.aiff') return isAiff;
+  if (extension === '.flac') return isFlac;
+  if (extension === '.ogg') return isOggAudio;
+  if (extension === '.m4a') return isM4a;
+  if (extension === '.aac') return isAac || isM4a || hasAsciiAt(buffer, 'ID3');
+  return false;
+};
+
+// A bounded signature check before accepting a file, not a full decode.
+export function validateAudioUpload(file: UploadedPart) {
+  const extension = path.extname(file.name).toLowerCase();
+  if (!AUDIO_EXTENSIONS.has(extension)) {
+    throw new UploadError('Use an MP3, WAV, M4A, AAC, FLAC, OGG, or AIFF audio file', 415);
+  }
+  const mimeType = file.type.toLowerCase().split(';', 1)[0];
+  if (mimeType && !AUDIO_MIME_TYPES.has(mimeType)) {
+    throw new UploadError('The selected file is not a supported audio type', 415);
+  }
+
+  const buffer = readUploadHeader(file);
+  if (!isSupportedAudioBuffer(buffer, extension)) {
+    throw new UploadError('The selected file does not contain supported audio data', 415);
+  }
+  return extension;
 }

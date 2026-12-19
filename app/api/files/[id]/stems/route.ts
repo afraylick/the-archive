@@ -1,13 +1,14 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
+import { getActiveRecord } from '@/lib/archive-index';
 import { reserveUploadQuota, stemReplacementCredit } from '@/lib/upload-quota';
 import { recordingAccess } from '@/lib/recording-access';
-import { receiveUpload, UploadError } from '@/lib/stream-upload';
+import { receiveUpload, readUploadHeader, UploadError } from '@/lib/stream-upload';
 import { randomUUID } from 'crypto';
-import { writeJsonAtomic } from '@/lib/json-storage';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import fs from 'fs';
 import { Readable } from 'stream';
-import { cleanupStorageFile, ensureStorageDirs, getDataFilePath, getSafeDownloadName, getStemPath, isSafeStorageId } from '@/lib/storage';
+import { cleanupStorageFile, ensureStorageDirs, getContentDisposition, getStemPath, isSafeStorageId } from '@/lib/storage';
 
 interface StemAttachment {
   id: string;
@@ -46,12 +47,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: 'ZIP file is too large' }, { status: 413 });
     }
 
+    const header = readUploadHeader(zipFile);
+    if (header.length < 4 || ![0x04034b50, 0x06054b50].includes(header.readUInt32LE(0))) {
+      return NextResponse.json({ error: 'Invalid ZIP header' }, { status: 415 });
+    }
     const latestAccess = recordingAccess(req, id, 'edit');
     if (latestAccess) return latestAccess;
-    const dataFile = getDataFilePath();
-    const data: AudioFileRecord[] = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8'))
-      : [];
+    const data = readRecords<AudioFileRecord>(id);
     const index = data.findIndex(file => file.id === id);
     if (index === -1) {
       return NextResponse.json({ error: 'File not found' }, { status: 404 });
@@ -80,7 +82,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     };
     data[index] = { ...data[index], stems };
     try {
-      writeJsonAtomic(dataFile, data);
+      saveRecords(data, id);
     } catch (error) {
       cleanupStorageFile(newStemPath);
       throw error;
@@ -109,10 +111,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
 
     const latestAccess = recordingAccess(req, id, 'edit');
     if (latestAccess) return latestAccess;
-    const dataFile = getDataFilePath();
-    const data: AudioFileRecord[] = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8'))
-      : [];
+    const data = readRecords<AudioFileRecord>(id);
     const index = data.findIndex(file => file.id === id);
     if (index === -1) {
       return NextResponse.json({ error: 'File not found' }, { status: 404 });
@@ -120,7 +119,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
 
     const stemId = data[index].stems?.id;
     data[index] = { ...data[index], stems: undefined };
-    writeJsonAtomic(dataFile, data);
+    saveRecords(data, id);
 
     if (stemId && isSafeStorageId(stemId)) cleanupStorageFile(getStemPath(stemId));
 
@@ -136,16 +135,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const { id } = await params;
 
   try {
-    const user = getSessionUser(req);
-    if (!user) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
-    }
-
-    const dataFile = getDataFilePath();
-    const data: AudioFileRecord[] = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8'))
-      : [];
-    const file = data.find(item => item.id === id);
+    const file = getActiveRecord(id) as AudioFileRecord | undefined;
     if (!file?.stems?.id || !isSafeStorageId(file.stems.id)) {
       return NextResponse.json({ error: 'Stems not found' }, { status: 404 });
     }
@@ -162,7 +152,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
       headers: {
         'Content-Type': 'application/zip',
         'Content-Length': String(stat.size),
-        'Content-Disposition': `attachment; filename="${getSafeDownloadName(file.stems.name)}"`,
+        ...getContentDisposition(file.stems.name || 'stems.zip'),
         'Cache-Control': 'private, no-store',
       },
     });

@@ -19,10 +19,11 @@ const isSecureRequest = (req: NextRequest) => (
 
 export async function GET(req: NextRequest) {
   const user = getSessionUser(req);
+  const settings = getArchiveSettings();
   return NextResponse.json({
     user,
     users: getUsersForViewer(user),
-    settings: getArchiveSettings(),
+    settings: user ? settings : { archiveName: settings.archiveName, legacyDefaults: settings.legacyDefaults },
   });
 }
 
@@ -73,12 +74,13 @@ export async function POST(req: NextRequest) {
   }
 }
 
-export async function DELETE() {
+export async function DELETE(req: NextRequest) {
   const response = NextResponse.json({ message: 'Logged out' });
   response.cookies.set(SESSION_COOKIE, '', {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
+    secure: isSecureRequest(req),
     maxAge: 0,
   });
   return response;

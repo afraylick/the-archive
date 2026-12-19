@@ -1,0 +1,41 @@
+{
+	auto_https disable_redirects
+	skip_install_trust
+	default_sni 192.168.3.30
+}
+
+(archive_limits) {
+	request_body /api/session {
+		max_size 16KiB
+	}
+	@ordinary {
+		not path /api/upload /api/files/*/uploads /api/files/*/stems
+	}
+	request_body @ordinary {
+		max_size 16MiB
+	}
+}
+
+# Direct LAN only. Change both addresses if the server's reservation changes.
+https://192.168.3.30 {
+	bind 192.168.3.30
+	tls internal
+	@outside not remote_ip 192.168.1.0/24
+	respond @outside 403
+	import archive_limits
+	reverse_proxy 127.0.0.1:3000 {
+		header_up X-Real-IP {remote_host}
+		header_up -CF-Connecting-IP
+	}
+}
+
+# Only the same-machine cloudflared connector should reach this listener.
+http://archive.cineaf.com:8080 {
+	bind 127.0.0.1
+	import archive_limits
+	reverse_proxy 127.0.0.1:3000 {
+		header_up Host archive.cineaf.com
+		header_up X-Forwarded-Proto https
+		header_up X-Real-IP {http.request.header.CF-Connecting-IP}
+	}
+}

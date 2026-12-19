@@ -1,11 +1,12 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import { getArchivePalette } from './archive-palettes';
 import { readArchives, recordingArchiveId } from './archives';
 import { getArchiveIndex } from './archive-index';
 import fs from 'fs';
 import path from 'path';
 import { createHash, randomUUID } from 'crypto';
-import { readArchive, writeJsonAtomic } from './json-storage';
-import { getStorageRoot, getDataFilePath } from './storage';
+import { writeJsonAtomic } from './json-storage';
+import { getStorageRoot } from './storage';
 import { getUserById, type ArchiveUser } from './auth';
 
 export interface CollectionComment {
@@ -67,7 +68,8 @@ export function collectionTrackIds(collection: Collection, records = collectionR
   const deletingIds = new Set(readArchives().filter(archive => archive.deletingAt).map(archive => archive.id));
   const members = records.filter(record => !record.trashedAt && !deletingIds.has(recordingArchiveId(record)) && record.collections?.some(key => collectionKeys(collection).includes(key))).map(record => record.id);
   const ids = new Set(members);
-  return [...collection.trackOrder.filter(id => ids.has(id)), ...members.filter(id => !collection.trackOrder.includes(id))];
+  const ordered = new Set(collection.trackOrder);
+  return [...collection.trackOrder.filter(id => ids.has(id)), ...members.filter(id => !ordered.has(id))];
 }
 
 export function collectionForUser(collection: Collection, user: ArchiveUser, records = collectionRecordings()) {
@@ -121,7 +123,7 @@ export function resolveCollectionMemberships(names: string[], user: ArchiveUser)
 export function updateRecordingCollections(id: string, requested: unknown, user: ArchiveUser) {
   if (!Array.isArray(requested) || requested.length > 50 || requested.some(name => typeof name !== 'string' || !name.trim() || name.length > 80)) throw new Error('Invalid collections');
   const names = [...new Set((requested as string[]).map(name => name.trim()))];
-  const records = readArchive<CollectionRecording>();
+  const records = readRecords<CollectionRecording>();
   const recording = records.find(record => record.id === id && !record.trashedAt);
   if (!recording) return undefined;
   const collections = readCollections(records);
@@ -135,7 +137,7 @@ export function updateRecordingCollections(id: string, requested: unknown, user:
   const addedKeys = resolveCollectionMemberships(additions, user);
   const keptKeys = previous.filter(key => memberships.some(collection => collectionKeys(collection).includes(key) && (!canAccessCollection(collection, user) || names.includes(collection.name))));
   recording.collections = [...new Set([...keptKeys, ...addedKeys])];
-  writeJsonAtomic(getDataFilePath(), records);
+  saveRecords(records);
   return names;
 }
 

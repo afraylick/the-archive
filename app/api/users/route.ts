@@ -1,5 +1,6 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
+import { getArchiveIndex } from '@/lib/archive-index';
 import { readArchives, canReadRecording } from '@/lib/archives';
-import { writeJsonAtomic } from '@/lib/json-storage';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   createUser,
@@ -13,8 +14,6 @@ import {
   setUserRole,
   type UserId,
 } from '@/lib/auth';
-import fs from 'fs';
-import { getDataFilePath } from '@/lib/storage';
 import { canEditAccount, canChangeAccountRole, canDeleteAccount } from '@/lib/roles';
 
 interface AudioComment {
@@ -25,24 +24,14 @@ interface AudioFileRecord {
   id: string;
   trashedAt?: string;
   name: string;
+  rating?: number;
+  myRating?: number;
   ratings?: Partial<Record<UserId, number>>;
   ratingUpdatedAt?: Partial<Record<UserId, string>>;
   likedBy?: string[];
   comments?: AudioComment[];
   collections?: string[];
 }
-
-const readFiles = () => {
-  const dataFile = getDataFilePath();
-  return fs.existsSync(dataFile)
-    ? JSON.parse(fs.readFileSync(dataFile, 'utf8')) as AudioFileRecord[]
-    : [];
-};
-
-const writeFiles = (files: AudioFileRecord[]) => {
-  const dataFile = getDataFilePath();
-  writeJsonAtomic(dataFile, files);
-};
 
 export async function GET(req: NextRequest) {
   const user = getSessionUser(req);
@@ -51,18 +40,20 @@ export async function GET(req: NextRequest) {
   }
 
   const archiveSnapshot = readArchives();
-  const files = readFiles().filter(file => !file.trashedAt && canReadRecording(file, user, archiveSnapshot));
+  const files = (getArchiveIndex().metadata as unknown as AudioFileRecord[]).filter(file => canReadRecording(file, user, archiveSnapshot));
+  const collectionCount = files.filter(file => file.collections?.length).length;
   const lastLogins = getUserLastLogins();
   const ownedArchiveIds = new Set(archiveSnapshot.map(archive => archive.ownerId));
   const users = getPublicUsers().map(account => {
+    const rating = (file: AudioFileRecord) => file.ratings?.[account.id] || (account.id === 'adam' ? file.myRating ?? file.rating ?? 0 : 0);
     const ratedSongs = files
-      .filter(file => (file.ratings?.[account.id] || 0) > 0)
-      .map(file => ({ id: file.id, name: file.name, rating: file.ratings?.[account.id] || 0 }));
+      .filter(file => rating(file) > 0)
+      .map(file => ({ id: file.id, name: file.name, rating: rating(file) }));
     const likedSongs = files
       .filter(file => file.likedBy?.includes(account.id))
       .map(file => ({ id: file.id, name: file.name }));
     const commentedSongs = files.filter(file => file.comments?.some(comment => comment.userId === account.id));
-    const collectionSongs = files.filter(file => (file.collections || []).length > 0);
+
 
     return {
       ...account,
@@ -80,7 +71,7 @@ export async function GET(req: NextRequest) {
           : 0,
         likeCount: likedSongs.length,
         commentCount: files.reduce((count, file) => count + (file.comments?.filter(comment => comment.userId === account.id).length || 0), 0),
-        collectionCount: collectionSongs.length,
+        collectionCount,
       },
       ratedSongs,
       likedSongs,
@@ -182,7 +173,7 @@ export async function DELETE(req: NextRequest) {
     if (!actor || !canDeleteAccount(actor, target)) return NextResponse.json({ error: 'You cannot delete this account' }, { status: 403 });
 
     deleteUser(userId);
-    const files = readFiles().map(file => ({
+    const files = readRecords<AudioFileRecord>().map(file => ({
       ...file,
       ratings: Object.fromEntries(
         Object.entries(file.ratings || {}).filter(([ratingUserId]) => ratingUserId !== userId)
@@ -193,7 +184,7 @@ export async function DELETE(req: NextRequest) {
       likedBy: (file.likedBy || []).filter(likedUserId => likedUserId !== userId),
       comments: (file.comments || []).filter(comment => comment.userId !== userId),
     }));
-    writeFiles(files);
+    saveRecords(files);
 
     return NextResponse.json({ message: 'User deleted' });
   } catch (error) {

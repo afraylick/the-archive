@@ -1,3 +1,4 @@
+import { recordingStore } from '@/lib/recordings';
 import { readArchives, selectedArchive, canReadRecording, canEditRecording, archiveForRecording, recordingArchiveId } from '@/lib/archives';
 import { readCollections, canAccessCollection, collectionTrackIds, collectionKeys } from '@/lib/collections';
 import { getArchiveIndex } from '@/lib/archive-index';
@@ -141,27 +142,51 @@ export async function GET(req: NextRequest) {
     const selectedIds = new Set(selectedCollection ? collectionTrackIds(selectedCollection) : []);
     const archiveSnapshot = readArchives();
     const archive = selectedArchive(user, req.nextUrl.searchParams.get('archive'));
-    const sanitize = (file: AudioFileRecord) => ({
-      ...sanitizeFileForUser(file, user.id, canEditRecording(file, user, archiveSnapshot), canEditRecording(file, user, archiveSnapshot) || Boolean(selectedCollection?.visibility === 'private' && selectedIds.has(file.id)), archiveForRecording(file, archiveSnapshot)?.ownerId || 'adam'),
-      archiveId: recordingArchiveId(file),
-      archiveName: archiveForRecording(file, archiveSnapshot)?.name,
-      archiveOwnerId: archiveForRecording(file, archiveSnapshot)?.ownerId || 'adam',
-      archivePalette: getArchivePalette(archiveForRecording(file, archiveSnapshot)?.palette).id,
-      canEdit: canEditRecording(file, user, archiveSnapshot),
-      canUploadVersion: canReadRecording(file, user, archiveSnapshot),
-      collections: [...new Set((file.collections || []).flatMap(key => namesByKey.has(key) ? [namesByKey.get(key)!] : []))],
-    });
+    const sanitize = (file: AudioFileRecord) => {
+      const source = archiveForRecording(file, archiveSnapshot);
+      const canEdit = canEditRecording(file, user, archiveSnapshot);
+      const ownerId = source?.ownerId || 'adam';
+      const showAll = canEdit || Boolean(selectedCollection?.visibility === 'private' && selectedIds.has(file.id));
+      return {
+        ...sanitizeFileForUser(file, user.id, canEdit, showAll, ownerId),
+        archiveId: recordingArchiveId(file),
+        archiveName: source?.name,
+        archiveOwnerId: ownerId,
+        archivePalette: getArchivePalette(source?.palette).id,
+        canEdit,
+        canUploadVersion: canReadRecording(file, user, archiveSnapshot),
+        collections: [...new Set((file.collections || []).flatMap(key => namesByKey.has(key) ? [namesByKey.get(key)!] : []))],
+      };
+    };
+    const view = req.nextUrl.searchParams.get('view');
+    const focused = view === 'player' ? req.nextUrl.searchParams.get('id') : null;
+    if (view === 'player' && !focused) return NextResponse.json({ error: 'Recording required' }, { status: 400 });
     const dataFile = getDataFilePath();
-    if (!fs.existsSync(dataFile)) {
+    const db = recordingStore();
+    if (!db && !fs.existsSync(dataFile) && view !== 'tags' && view !== 'player') {
       return NextResponse.json([]);
     }
-    const lightweight = req.nextUrl.searchParams.get('view') === 'metadata';
-    let data = lightweight
-      ? structuredClone(getArchiveIndex().metadata) as unknown as AudioFileRecord[]
-      : JSON.parse(fs.readFileSync(dataFile, 'utf8')) as AudioFileRecord[];
-
-    // Migrate old rating to myRating and userRating
-    data = data.filter(file => !file.trashedAt).map((file) => {
+    const lightweight = view === 'metadata' || view === 'picker' || view === 'tags' || view === 'player';
+    const records = lightweight
+      ? getArchiveIndex().metadata as unknown as AudioFileRecord[]
+      : (db ? db.records('full') : JSON.parse(fs.readFileSync(dataFile, 'utf8'))) as AudioFileRecord[];
+    const allAccessible = req.nextUrl.searchParams.get('scope') === 'accessible';
+    // Filter before filesystem checks and normalization. Copy only the fields
+    // changed below so browsing never modifies the shared metadata index.
+    const visible = records.filter(file => !file.trashedAt && (selectedCollection
+      ? selectedIds.has(file.id)
+      : canReadRecording(file, user, archiveSnapshot) && (allAccessible || archive?.id === recordingArchiveId(file)))
+    );
+    // The upload form needs unique choices, and the player needs only one
+    // recording. Keep other songs' notes, ratings and comments off the wire.
+    const choices = () => ({
+      instruments: [...new Set(visible.flatMap(f => f.instruments || (f.instrument ? [f.instrument] : [])).filter(Boolean).map(normalizeTag))],
+      vibes: [...new Set(visible.flatMap(f => f.vibes || (f.vibe ? [f.vibe] : [])).filter(Boolean))],
+      collections: [...new Set(visible.flatMap(f => f.collections || []).flatMap(key => namesByKey.has(key) ? [namesByKey.get(key)!] : []))],
+    });
+    if (view === 'tags') return NextResponse.json(choices());
+    let data = visible.filter(file => (!focused || file.id === focused) && isSafeStorageId(file.id) && fs.existsSync(getUploadPath(file.id))).map(record => {
+      const file: AudioFileRecord = { ...record, ratings: { ...record.ratings } };
       if (file.rating !== undefined && file.myRating === undefined) {
         file.myRating = file.rating;
         file.userRating = 0;
@@ -214,13 +239,14 @@ export async function GET(req: NextRequest) {
       file.myRating = file.ratings.adam || 0;
       file.userRating = getRating(file, user.id);
       return file;
-    }).filter((file) => isSafeStorageId(file.id) && fs.existsSync(getUploadPath(file.id)));
+    });
 
-    // Normalize legacy records for this response only. Missing audio must never
-    // remove persisted records merely because someone browses the library.
-
-    const allAccessible = req.nextUrl.searchParams.get('scope') === 'accessible';
-    data = data.filter(file => selectedCollection ? selectedIds.has(file.id) : Boolean(canReadRecording(file, user, archiveSnapshot) && (allAccessible || (archive && recordingArchiveId(file) === archive.id))));
+    if (focused) {
+      if (!data.length) return NextResponse.json({ error: 'Recording unavailable' }, { status: 404 });
+      const recording = sanitize(data[0]);
+      // Only expose linkage in the normal, grouped library response.
+      return NextResponse.json({ file: { ...recording, projectId: undefined, defaultVersionId: undefined }, ...choices() });
+    }
     // A version shared alone cannot reveal its unshared parent or siblings.
     const visibleIds = new Set(data.map(file => file.id));
     data = data.map(file => file.projectId && !visibleIds.has(file.projectId) ? { ...file, projectId: undefined, defaultVersionId: file.id } : file);
@@ -245,9 +271,14 @@ export async function GET(req: NextRequest) {
       };
     });
     if (selectedCollection) {
-      const order = collectionTrackIds(selectedCollection);
-      const position = (project: typeof result[number]) => Math.min(...[project.id, ...project.uploads.map(file => file.id)].map(id => { const index = order.indexOf(id); return index < 0 ? Infinity : index; }));
+      const order = new Map(collectionTrackIds(selectedCollection).map((id, index) => [id, index]));
+      const position = (project: typeof result[number]) => Math.min(...[project.id, ...project.uploads.map(file => file.id)].map(id => order.get(id) ?? Infinity));
       result.sort((a, b) => position(a) - position(b));
+    }
+    if (view === 'picker') {
+      return NextResponse.json(result.map(({ id, name, archiveName, uploads }) => ({
+        id, name, archiveName, uploads: uploads.map(({ id, name }) => ({ id, name })),
+      })));
     }
     return NextResponse.json(result);
   } catch {

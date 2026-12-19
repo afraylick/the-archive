@@ -1,0 +1,19 @@
+[Unit]
+Description=Verified pre-update Songie backup
+RequiresMountsFor=/srv/songie/data /srv/songie/backups
+
+[Service]
+Type=oneshot
+User=songie
+Group=songie
+WorkingDirectory=/opt/songie/current
+EnvironmentFile=/etc/songie/archive.env
+ExecStart=/usr/bin/node scripts/backup-existing.mjs /srv/songie/backups --read-only
+TimeoutStartSec=infinity
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/srv/songie/backups
+CapabilityBoundingSet=

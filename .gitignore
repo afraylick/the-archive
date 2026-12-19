@@ -21,6 +21,7 @@
 /build
 /data
 /.checkpoints/
+/SONGIE_CHATGPT_CONTEXT.md
 
 # misc
 .DS_Store
@@ -42,3 +43,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# Private recording databases and SQLite journal files
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*

@@ -2,6 +2,13 @@
 
 import { useLayoutEffect, useRef, useState } from 'react';
 
+function resizeNotes(textarea: HTMLTextAreaElement) {
+  textarea.style.height = 'auto';
+  const style = window.getComputedStyle(textarea);
+  const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  textarea.style.height = `${textarea.scrollHeight + border}px`;
+}
+
 export function SongNotes({ value, onChange, onBlur }: {
   value: string;
   onChange: (value: string) => void;
@@ -14,27 +21,26 @@ export function SongNotes({ value, onChange, onBlur }: {
   useLayoutEffect(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
-    const resize = () => {
-      textarea.style.height = 'auto';
-      const style = window.getComputedStyle(textarea);
-      const border = parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
-      textarea.style.height = `${textarea.scrollHeight + border}px`;
-    };
-    resize();
     let width = textarea.getBoundingClientRect().width;
     const observer = new ResizeObserver(([entry]) => {
       const nextWidth = entry.target.getBoundingClientRect().width;
       if (nextWidth === width) return;
       width = nextWidth;
-      resize();
+      resizeNotes(textarea);
     });
     observer.observe(textarea);
     return () => observer.disconnect();
+  }, []);
+
+  useLayoutEffect(() => {
+    const textarea = textareaRef.current;
+    if (textarea) resizeNotes(textarea);
   }, [value]);
 
   return <textarea
     ref={textareaRef}
     aria-label="Song notes"
+    maxLength={10000}
     value={value}
     onChange={event => onChange(event.target.value)}
     onBlur={onBlur}

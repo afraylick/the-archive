@@ -1,3 +1,4 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import fs from 'fs';
 import path from 'path';
 import { randomUUID } from 'crypto';
@@ -5,8 +6,8 @@ import { readArchives, canDeleteArchive, recordingArchiveId } from './archives';
 import { getPublicUsers, removeArchiveAccounts, type ArchiveUser } from './auth';
 import { collectionArchiveId, collectionKeys, readCollections, writeCollections } from './collections';
 import { writeInboxMessages, type InboxMessage } from './inbox';
-import { readArchive, writeJsonAtomic } from './json-storage';
-import { getStorageRoot, getDataFilePath, getUploadPath, getStemPath, getTranscodedDir, isSafeStorageId } from './storage';
+import { writeJsonAtomic } from './json-storage';
+import { getStorageRoot, getUploadPath, getStemPath, getTranscodedDir, isSafeStorageId } from './storage';
 
 interface Recording { id: string; archiveId?: string; projectId?: string; collections?: string[]; stems?: { id: string } }
 interface DeletionPlan { recordingIds: string[]; stemIds: string[]; collectionIds: string[]; collectionKeys: string[]; accountIds: string[] }
@@ -31,7 +32,7 @@ export function deletePersonalArchive(id: string, confirmation: unknown, user: A
   if (confirmation !== archive.name) throw new ArchiveDeletionError('Type the archive name exactly to confirm permanent deletion');
   if (!isSafeStorageId(id)) throw new Error('Invalid archive ID');
   const manifest = path.join(getStorageRoot(), 'archive-deletions', `${id}.json`);
-  const records = readArchive<Recording>();
+  const records = readRecords<Recording>();
   const collections = readCollections(records);
   const inboxFile = path.join(getStorageRoot(), 'inbox.json');
   const inbox: InboxMessage[] = fs.existsSync(inboxFile) ? JSON.parse(fs.readFileSync(inboxFile, 'utf8')) : [];
@@ -54,7 +55,7 @@ export function deletePersonalArchive(id: string, confirmation: unknown, user: A
   const removedCollections = new Set(plan.collectionIds);
   const removedKeys = new Set(plan.collectionKeys);
   const removedAccounts = new Set(plan.accountIds);
-  writeJsonAtomic(getDataFilePath(), records.filter(record => !removedIds.has(record.id)).map(record => {
+  saveRecords(records.filter(record => !removedIds.has(record.id)).map(record => {
     if (!record.collections?.some(key => removedKeys.has(key))) return record;
     return { ...record, collections: record.collections.filter(key => !removedKeys.has(key)) };
   }));

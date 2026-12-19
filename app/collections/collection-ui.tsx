@@ -71,9 +71,13 @@ export function CollectionHeader({ id, user, people, value, onChange }: { id: st
   const accept = useCallback((next: CollectionView) => { onChange(next); }, [onChange]);
   useEffect(() => {
     let active = true;
+    let pending = false;
     const load = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
       try { const data = await jsonRequest(`/api/collections/${encodeURIComponent(id)}`); if (active) { accept(data.collection); setError(''); } }
       catch (error) { if (active) { setError((error as Error).message); } }
+      finally { pending = false; }
     };
     void load();
     const interval = window.setInterval(load, 15000);
@@ -102,7 +106,7 @@ export function CollectionHeader({ id, user, people, value, onChange }: { id: st
         <button type="button" onClick={async () => { try { await navigator.clipboard.writeText(window.location.href); setCopied(true); window.setTimeout(() => setCopied(false), 2000); } catch { setError('Could not copy the link. You can copy it from the address bar.'); } }}>{copied ? 'Link copied' : 'Copy link'}</button>
         {collection.canEdit && <button className={s.primary} type="button" aria-expanded={picker} onClick={async () => {
           setPicker(!picker);
-          if (!songs) try { const files = await jsonRequest('/api/files?view=metadata&scope=accessible'); setSongs(files.flatMap((file: { id: string; name: string; archiveName?: string; uploads?: { id: string; name: string }[] }) => [{ ...file, name: `${file.archiveName || 'Archive'} / ${file.name}` }, ...(file.uploads || []).map(upload => ({ ...upload, name: `${file.name} / ${upload.name}` }))])); } catch (error) { setError((error as Error).message); }
+          if (!songs) try { const files = await jsonRequest('/api/files?view=picker&scope=accessible'); setSongs(files.flatMap((file: { id: string; name: string; archiveName?: string; uploads?: { id: string; name: string }[] }) => [{ ...file, name: `${file.archiveName || 'Archive'} / ${file.name}` }, ...(file.uploads || []).map(upload => ({ ...upload, name: `${file.name} / ${upload.name}` }))])); } catch (error) { setError((error as Error).message); }
         }}>{picker ? 'Done' : '+ Add songs'}</button>}
         {collection.canManage && <button type="button" aria-expanded={settings} onClick={() => { setName(collection.name); setVisibility(collection.visibility); setMembers(collection.memberIds); setSettings(!settings); }}>Sharing & settings</button>}
       </div>
@@ -120,7 +124,7 @@ export function CollectionHeader({ id, user, people, value, onChange }: { id: st
         {!collection.comments.length && <p className={s.emptyChat}>What should we work on next? Start the conversation.</p>}
         {collection.comments.map(comment => <article key={comment.id} className={s.message}><div className={s.avatar} aria-hidden="true">{(people.find(person => person.id === comment.userId)?.name || comment.userName).slice(0, 1)}</div><div className={s.messageBody}><div className={s.messageMeta}><strong>{people.find(person => person.id === comment.userId)?.name || comment.userName}</strong><time dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time>{(user?.id === comment.userId || collection.canManage) && <button disabled={busy} type="button" aria-label={`Delete message by ${comment.userName}`} onClick={() => void act('/comments', 'DELETE', { commentId: comment.id })}>Delete</button>}</div><p>{comment.text}</p></div></article>)}
       </div>
-      <form className={s.composer} onSubmit={async event => { event.preventDefault(); wasAtBottom.current = true; if (await act('/comments', 'POST', { text })) setText(''); }}><textarea required maxLength={4000} aria-label="Message the collection" placeholder="Leave a thought, share an idea…" value={text} onChange={event => setText(event.target.value)} rows={2}/><button className={s.primary} disabled={busy || !text.trim()}>Send</button></form>
+      <form className={s.composer} onSubmit={async event => { event.preventDefault(); wasAtBottom.current = true; if (await act('/comments', 'POST', { text })) setText(current => current === text ? '' : current); }}><textarea required maxLength={4000} aria-label="Message the collection" placeholder="Leave a thought, share an idea…" value={text} onChange={event => setText(event.target.value)} rows={2}/><button className={s.primary} disabled={busy || !text.trim()}>Send</button></form>
     </div>
     {error && <p role="alert" className={s.error}>{error}</p>}
   </section>;

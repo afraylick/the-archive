@@ -31,7 +31,9 @@ export function reconcileFilterResults(
 export function useStableFilterResults<T extends { id: string }>(files: T[], matchingFiles: T[], key: string): T[] {
   const fileById = useMemo(() => new Map(files.map(file => [file.id, file])), [files]);
   const [previous, setPrevious] = useState<FilterResults>(() => ({ key, ids: matchingFiles.map(file => file.id) }));
-  const results = reconcileFilterResults(previous, key, matchingFiles.map(file => file.id), new Set(fileById.keys()));
+  const results = useMemo(() => reconcileFilterResults(
+    previous, key, matchingFiles.map(file => file.id), new Set(fileById.keys()),
+  ), [previous, key, matchingFiles, fileById]);
 
   // Adjust during render so a new filter never briefly shows the old results.
   if (results !== previous) setPrevious(results);

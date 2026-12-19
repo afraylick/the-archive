@@ -1,16 +1,16 @@
+import { readRecords, appendRecords } from '@/lib/recordings';
 import { reserveUploadQuota } from '@/lib/upload-quota';
 import { recordingArchiveId, archiveForRecording, canEditRecording } from '@/lib/archives';
 import { recordingAccess } from '@/lib/recording-access';
 import { readCollections, collectionKeys, canAccessCollection, canEditCollection } from '@/lib/collections';
 import { cleanupStorageFile } from '@/lib/storage';
-import { receiveUpload, readUploadHeader, UploadError } from '@/lib/stream-upload';
-import { updateArchive } from '@/lib/json-storage';
+import { receiveUpload, validateAudioUpload, UploadError } from '@/lib/stream-upload';
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import { getSessionUser, type UserId } from '@/lib/auth';
 import { generateServerWaveform } from '@/lib/server-waveform';
-import { ensureStorageDirs, getDataFilePath, getUploadsDir, isSafeStorageId } from '@/lib/storage';
+import { ensureStorageDirs, getUploadsDir, isSafeStorageId } from '@/lib/storage';
 import { WAVEFORM_CACHE_VERSION } from '@/lib/waveform';
 
 interface AudioComment {
@@ -23,6 +23,7 @@ interface AudioComment {
 }
 
 interface AudioFileRecord {
+  trashedAt?: string;
   id: string;
   archiveId?: string;
   projectId?: string;
@@ -49,64 +50,6 @@ interface AudioFileRecord {
 
 const MAX_UPLOAD_FILE_BYTES = 30 * 1024 * 1024;
 const MAX_NOTES_LENGTH = 10000;
-const AUDIO_EXTENSIONS = new Set(['.aac', '.aif', '.aiff', '.flac', '.m4a', '.mp3', '.ogg', '.wav']);
-const AUDIO_MIME_TYPES = new Set([
-  'application/octet-stream',
-  'application/ogg',
-  'audio/aac',
-  'audio/aiff',
-  'audio/flac',
-  'audio/mp3',
-  'audio/mp4',
-  'audio/mpeg',
-  'audio/ogg',
-  'audio/vnd.wave',
-  'audio/wav',
-  'audio/wave',
-  'audio/x-aac',
-  'audio/x-aiff',
-  'audio/x-flac',
-  'audio/x-m4a',
-  'audio/x-wav',
-]);
-
-const hasAsciiAt = (buffer: Buffer, value: string, offset = 0) => (
-  buffer.length >= offset + value.length && buffer.subarray(offset, offset + value.length).toString('ascii') === value
-);
-
-const containsAscii = (buffer: Buffer, value: string, maxBytes = buffer.length) => (
-  buffer.subarray(0, Math.min(buffer.length, maxBytes)).indexOf(Buffer.from(value, 'ascii')) >= 0
-);
-
-const isSupportedAudioBuffer = (buffer: Buffer, extension: string) => {
-  if (buffer.length < 4) return false;
-
-  const hasFrameSync = buffer[0] === 0xff && (buffer[1] & 0xe0) === 0xe0;
-  const isMp3 = hasAsciiAt(buffer, 'ID3') || (hasFrameSync && (buffer[1] & 0x06) !== 0);
-  const isAac = hasFrameSync && (buffer[1] & 0x06) === 0;
-  const isWav = hasAsciiAt(buffer, 'RIFF') && hasAsciiAt(buffer, 'WAVE', 8);
-  const isAiff = hasAsciiAt(buffer, 'FORM') && (hasAsciiAt(buffer, 'AIFF', 8) || hasAsciiAt(buffer, 'AIFC', 8));
-  const isFlac = hasAsciiAt(buffer, 'fLaC');
-  const isOggAudio = hasAsciiAt(buffer, 'OggS') && (
-    containsAscii(buffer, 'OpusHead', 65536) || containsAscii(buffer, 'vorbis', 65536)
-  );
-  const isMp4Container = hasAsciiAt(buffer, 'ftyp', 4);
-  const isM4a = isMp4Container && (
-    containsAscii(buffer, 'M4A ', 65536)
-    || containsAscii(buffer, 'mp4a')
-    || containsAscii(buffer, 'alac')
-  );
-
-  if (extension === '.mp3') return isMp3;
-  if (extension === '.wav') return isWav;
-  if (extension === '.aif' || extension === '.aiff') return isAiff;
-  if (extension === '.flac') return isFlac;
-  if (extension === '.ogg') return isOggAudio;
-  if (extension === '.m4a') return isM4a;
-  if (extension === '.aac') return isAac || isM4a;
-  return false;
-};
-
 export async function POST(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const accessError = recordingAccess(req, (await params).id, 'archive');
   if (accessError) return accessError;
@@ -133,28 +76,13 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: 'Audio uploads are limited to 30 MB' }, { status: 413 });
     }
 
-    const extension = path.extname(file.name).toLowerCase();
-    if (!AUDIO_EXTENSIONS.has(extension)) {
-      return NextResponse.json({ error: 'Use an MP3, WAV, M4A, AAC, FLAC, OGG, or AIFF audio file' }, { status: 415 });
-    }
-    const mimeType = file.type.toLowerCase().split(';', 1)[0];
-    if (mimeType && !AUDIO_MIME_TYPES.has(mimeType)) {
-      return NextResponse.json({ error: 'The selected file is not a supported audio type' }, { status: 415 });
-    }
+    const extension = validateAudioUpload(file);
 
     ensureStorageDirs();
-    const dataFile = getDataFilePath();
-    const data: AudioFileRecord[] = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8'))
-      : [];
+    const data = readRecords<AudioFileRecord>(projectId);
     const project = data.find(item => item.id === projectId && !item.projectId);
     if (!project) {
       return NextResponse.json({ error: 'Song project not found' }, { status: 404 });
-    }
-
-    const buffer = readUploadHeader(file);
-    if (!isSupportedAudioBuffer(buffer, extension)) {
-      return NextResponse.json({ error: 'The selected file does not contain supported audio data' }, { status: 415 });
     }
 
     const now = new Date();
@@ -209,18 +137,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const collections = readCollections();
     const editableKeys = new Set(collections.filter(collection => canAccessCollection(collection, user) && canEditCollection(collection, user)).flatMap(collectionKeys));
     upload.collections = (upload.collections || []).filter(key => editableKeys.has(key));
-    let parentExists = false;
     const latestAccess = recordingAccess(req, projectId, 'archive');
     if (latestAccess) return latestAccess;
     quota.assertCapacity();
-    updateArchive<AudioFileRecord>(current => {
-      parentExists = current.some(item => item.id === projectId && !item.projectId);
-      return parentExists ? [...current, upload] : undefined;
-    });
+    const parentExists = readRecords<AudioFileRecord>(projectId).some(item => item.id === projectId && !item.projectId && !item.trashedAt);
     if (!parentExists) {
       fs.unlinkSync(filePath);
       return NextResponse.json({ error: 'Song project was deleted during upload' }, { status: 404 });
     }
+    appendRecords([upload]);
     uncommitted = undefined;
     const namesByKey = new Map(collections.flatMap(collection => collectionKeys(collection).map(key => [key, collection.name] as const)));
     return NextResponse.json({ upload: { ...upload, canEdit: canEditRecording(upload, user), canUploadVersion: true, archiveOwnerId: archiveForRecording(upload)?.ownerId, collections: [...new Set((upload.collections || []).map(key => namesByKey.get(key)!))] } }, { status: 201 });

@@ -16,7 +16,7 @@ test('artifact guard checks proxy traces, external storage, symlinks and public 
   const save = files => fs.writeFileSync(trace, JSON.stringify({ version: 1, files }));
   save(['../../node_modules/next/server.js']);
   assert.deepEqual(inspectBuild(root).findings, []);
-  for (const entry of ['../../data/recording.wav', '../../.env.production', '../../data/users.json', '../../custom/accounts.json']) {
+  for (const entry of ['../../custom/recordings.sqlite', '../../custom/recordings.sqlite-journal', '../../custom/storage-format.json', '../../data/recording.wav', '../../.env.production', '../../data/users.json', '../../custom/accounts.json']) {
     save([entry]); assert.equal(inspectBuild(root).findings.length, 1);
   }
   const external = path.join(root, 'external-storage'); fs.mkdirSync(external);

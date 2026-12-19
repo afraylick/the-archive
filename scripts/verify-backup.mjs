@@ -1,14 +1,25 @@
+import { databaseName, openDatabase, storageFormat } from '../lib/archive-db.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 
+export function readStoredRecords(root, full = true) {
+  if (storageFormat(root) === 'json') return JSON.parse(fs.readFileSync(path.join(root, 'data.json'), 'utf8'));
+  const db = openDatabase(root, true);
+  try {
+    db.verify();
+    return db.records(full ? 'full' : 'metadata');
+  } finally { db.close(); }
+}
+
 export async function inspectBackup(root) {
-  const files = {};
+  const files = Object.create(null);
   async function walk(dir) {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const absolute = path.join(dir, entry.name);
       const relative = path.relative(root, absolute).split(path.sep).join('/');
+      if (entry.name.startsWith(databaseName + '-')) throw new Error('Unfinished SQLite journal. Stop the writer and recover the database before copying.');
       if (entry.isSymbolicLink()) throw new Error('Backup contains a symlink');
       if (entry.name.startsWith('.incoming-') || entry.name.endsWith('.tmp')) throw new Error('Backup contains unfinished writes; stop the service before copying');
       if (entry.isDirectory()) await walk(absolute);
@@ -21,7 +32,7 @@ export async function inspectBackup(root) {
     }
   }
   await walk(root);
-  const records = JSON.parse(fs.readFileSync(path.join(root, 'data.json'), 'utf8'));
+  const records = readStoredRecords(root, false);
   if (!Array.isArray(records)) throw new Error('Invalid archive metadata');
   const ids = new Set();
   for (const record of records) {

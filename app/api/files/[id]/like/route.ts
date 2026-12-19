@@ -1,9 +1,7 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import { recordingAccess } from '@/lib/recording-access';
-import { writeJsonAtomic } from '@/lib/json-storage';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
-import fs from 'fs';
-import { getDataFilePath } from '@/lib/storage';
 
 interface AudioFileRecord {
   id: string;
@@ -22,10 +20,10 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
 
     const { liked } = await req.json() as { liked?: boolean };
-    const dataFile = getDataFilePath();
-    const data: AudioFileRecord[] = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8'))
-      : [];
+    if (typeof liked !== 'boolean') return NextResponse.json({ error: 'Choose like or unlike' }, { status: 400 });
+    const denied = recordingAccess(req, id, 'read');
+    if (denied) return denied;
+    const data = readRecords<AudioFileRecord>(id);
     const index = data.findIndex(file => file.id === id);
 
     if (index === -1) {
@@ -40,7 +38,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
 
     const nextLikedBy = Array.from(likedBy);
     data[index] = { ...data[index], likedBy: nextLikedBy };
-    writeJsonAtomic(dataFile, data);
+    saveRecords(data, id);
 
     return NextResponse.json({
       liked: nextLikedBy.includes(user.id),

@@ -1,3 +1,4 @@
+import { allowsRequest } from './request-policy';
 import { readArchives, canAccessArchive, DEFAULT_ARCHIVE_ACCOUNT_LIMIT } from './archives';
 import { getTaskLimiter } from './task-limiter';
 import { writeJsonAtomic } from '@/lib/json-storage';
@@ -55,8 +56,11 @@ const readRetiredUserIds = (): string[] => {
   if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw new Error('Invalid retired account storage');
   return ids;
 };
-const getLegacyUsersFile = () => path.join(process.cwd(), 'data/users.json');
-const getLegacyAccountsFile = () => path.join(process.cwd(), 'data/accounts.json');
+// Never import credentials from a checkout into a separate archive by accident.
+const legacyFile = (name: string) => {
+  const dir = process.env.ARCHIVE_LEGACY_AUTH_DIR;
+  return dir && path.resolve(dir) !== path.resolve(getStorageRoot()) ? path.join(dir, name) : undefined;
+};
 
 // Existing credential/account files must never silently become empty stores.
 const readJsonFile = <T,>(filePath: string, fallback: T): T => {
@@ -122,7 +126,8 @@ export const getUserById = (id: string | undefined) => (
 );
 
 const readCustomUsers = () => {
-  const legacyUsers = readJsonFile<ArchiveUser[]>(getLegacyAccountsFile(), []);
+  const legacy = legacyFile('accounts.json');
+  const legacyUsers = legacy ? readJsonFile<ArchiveUser[]>(legacy, []) : [];
   const storageUsers = readJsonFile<ArchiveUser[]>(getAccountsFile(), []);
   const usersById = new Map<string, ArchiveUser>();
 
@@ -170,7 +175,7 @@ export const getPublicUsers = () => getAllUsers().map(user => ({
 
 /** Archive-only accounts and their account directory stay inside their assigned archive. */
 export const getUsersForViewer = (viewer: ArchiveUser | null) => {
-  if (!viewer) return getPublicUsers().filter(user => !user.archiveScopeId);
+  if (!viewer) return [];
   const archives = readArchives();
   if (viewer.archiveScopeId) {
     const archive = archives.find(a => a.id === viewer.archiveScopeId && canAccessArchive(a, viewer));
@@ -210,7 +215,8 @@ const readPasswordHashes = () => {
   const primary = read(getUsersFile());
   if (!hasMarker && fs.existsSync(getUsersFile())) writeJsonAtomic(getCredentialMarker(), { version: 1 });
   // Primary values override legacy hashes. Never fall back on an unreadable primary.
-  return { ...read(getLegacyUsersFile()), ...primary };
+  const legacy = legacyFile('users.json');
+  return legacy ? { ...read(legacy), ...primary } : primary;
 };
 const getStoredPasswordHash = (userId: UserId) => readPasswordHashes()[userId];
 const writePasswordHashes = (hashes: Partial<Record<UserId, string>>) => {
@@ -427,5 +433,5 @@ export const getUserFromSessionToken = (token: string | undefined) => {
 };
 
 export const getSessionUser = (req: NextRequest) => (
-  getUserFromSessionToken(req.cookies.get(SESSION_COOKIE)?.value)
+  allowsRequest(req) ? getUserFromSessionToken(req.cookies.get(SESSION_COOKIE)?.value) : null
 );

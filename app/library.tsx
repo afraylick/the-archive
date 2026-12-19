@@ -10,7 +10,6 @@ import { mutateRecording, type MetadataChanges } from '@/lib/recording-mutations
 
 import { Fragment, memo, type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { CollectionsPanel, CollectionHeader, PlaylistControls, type CollectionView } from './collections/collection-ui';
 import { SongNotes } from './song-notes';
 import { useWaveform } from '@/lib/use-waveform';
@@ -555,6 +554,7 @@ const AudioCard = memo(function AudioCard({
   const [newComment, setNewComment] = useState('');
   const [usePlayheadTime, setUsePlayheadTime] = useState(true);
   const [commentTimecode, setCommentTimecode] = useState('');
+  const [savingTags, setSavingTags] = useState(false);
   const [noteText, setNoteText] = useState(() => getNoteText(file));
   const [isVolumeBoosted, setIsVolumeBoosted] = useState(false);
   const [volumeBoostConfirming, setVolumeBoostConfirming] = useState(false);
@@ -919,32 +919,37 @@ const AudioCard = memo(function AudioCard({
     };
   }, [shouldRenderWaveform]);
 
-  const handleUserRatingChange = async (newRating: number, userId = currentUser.id) => {
-    const res = await fetch(recordingUrl(`/api/files/${encodeURIComponent(file.id)}/rating`), {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ rating: newRating, userId }),
+  const [saveError, setSaveError] = useState('');
+  const [commentPending, setCommentPending] = useState(false);
+  const [enqueueSave] = useState(() => {
+    let tail = Promise.resolve();
+    return (write: () => Promise<void>) => {
+      const task = tail.then(write);
+      tail = task.catch(() => {});
+      return task;
+    };
+  });
+  // Preserve click order and apply only the fields returned by each write.
+  function saveInteraction(action: string, method: string, body: object) {
+    const url = recordingUrl(`/api/files/${encodeURIComponent(file.id)}/${action}`);
+    const save = enqueueSave(async () => {
+      const response = await fetch(url, {
+        method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Save failed');
+      setFiles(prev => replaceFileVersion(prev, { ...data, id: file.id }));
     });
-
-    if (!res.ok) return;
-
-    const ratingData = await res.json() as Pick<AudioFile, 'ratings' | 'myRating' | 'userRating' | 'ratingUpdatedAt'>;
-    const updatedFile = { id: file.id, ...ratingData };
-    setFiles(prev => replaceFileVersion(prev, updatedFile));
-  };
-
-  const toggleLike = async () => {
-    const res = await fetch(recordingUrl(`/api/files/${encodeURIComponent(file.id)}/like`), {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ liked: !file.liked }),
+    void save.catch(() => {
+      setSaveError(`Could not save ${action === 'comments' ? 'comment changes' : 'your ' + action}. Check your connection and try again.`);
     });
+    return save.then(() => true, () => false);
+  }
 
-    if (!res.ok) return;
-
-    const data = await res.json() as { liked: boolean; likedBy: string[] };
-    setFiles(prev => replaceFileVersion(prev, { id: file.id, ...data }));
+  const handleUserRatingChange = (rating: number, userId = currentUser.id) => {
+    void saveInteraction('rating', 'PUT', { rating, userId });
   };
+  const toggleLike = () => { void saveInteraction('like', 'PUT', { liked: !file.liked }); };
 
   const updateFile = async (id: string, changes: MetadataChanges) => {
     const committed = await mutateRecording<AudioFile>(id, { operation: 'metadata', changes });
@@ -981,7 +986,15 @@ const AudioCard = memo(function AudioCard({
         ? vibes.filter(vibe => vibe !== tag)
         : [...vibes, tag]
       : vibes;
-    await updateFile(file.id, category === 'instruments' ? { instruments: nextInstruments } : { vibes: nextVibes });
+    if (savingTags) return;
+    setSavingTags(true);
+    try {
+      await updateFile(file.id, category === 'instruments' ? { instruments: nextInstruments } : { vibes: nextVibes });
+    } catch {
+      setSaveError('Tags could not be saved. Try again.');
+    } finally {
+      setSavingTags(false);
+    }
   };
 
   const updateCollectionMembership = async (collection: CollectionView, selected: boolean, recordingId = file.id) => {
@@ -1042,8 +1055,12 @@ const AudioCard = memo(function AudioCard({
   };
 
   const saveNotes = async () => {
-    const trimmedNote = noteText.trim();
-    await updateFile(file.id, { notes: trimmedNote ? noteText : '' });
+    if (noteText === getNoteText(file)) return;
+    try {
+      await enqueueSave(() => updateFile(file.id, { notes: noteText.trim() ? noteText : '' }));
+    } catch {
+      setSaveError('Notes could not be saved. Copy your draft before leaving this song.');
+    }
   };
 
   const seekAndPlayComment = (timestamp: number) => {
@@ -1087,31 +1104,14 @@ const AudioCard = memo(function AudioCard({
       ? Math.min(rawTimestamp, maxDuration || rawTimestamp)
       : undefined;
 
-    const res = await fetch(recordingUrl(`/api/files/${encodeURIComponent(file.id)}/comments`), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: trimmedComment, timestamp }),
-    });
-
-    if (!res.ok) return;
-
-    const data = await res.json() as { comments: AudioComment[] };
-    setFiles(prev => replaceFileVersion(prev, { id: file.id, comments: data.comments }));
-    setNewComment('');
+    if (commentPending) return;
+    setCommentPending(true);
+    const saved = await saveInteraction('comments', 'POST', { text: trimmedComment, timestamp });
+    if (saved && latestFileRef.current.id === file.id) setNewComment(current => current === newComment ? '' : current);
+    setCommentPending(false);
   };
 
-  const deleteComment = async (commentId: string) => {
-    const res = await fetch(recordingUrl(`/api/files/${encodeURIComponent(file.id)}/comments`), {
-      method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ commentId }),
-    });
-
-    if (!res.ok) return;
-
-    const data = await res.json() as { comments: AudioComment[] };
-    setFiles(prev => replaceFileVersion(prev, { id: file.id, comments: data.comments }));
-  };
+  const deleteComment = (commentId: string) => { void saveInteraction('comments', 'DELETE', { commentId }); };
 
   const uploadVersion = async () => {
     if (!uploadFile || isUploading) return;
@@ -1495,6 +1495,7 @@ const AudioCard = memo(function AudioCard({
 
   return (
     <div ref={cardRef} className={`audio-card relative overflow-visible border-b border-border/70 bg-[#10181e]/92 px-3 py-3 scroll-mt-24 transition hover:bg-[#11191f] sm:px-4 md:px-6 ${showVersions || showLinkSearch || showSendPanel ? 'z-[100]' : 'z-0'}`}>
+      {saveError && <p role="alert" className="mb-2 text-sm text-red-300">{saveError} <button className="underline" onClick={() => setSaveError('')}>Dismiss</button></p>}
       <div className="grid gap-3 md:grid-cols-[2.75rem_minmax(0,1fr)] md:items-start md:gap-3">
         <div className="relative z-40 order-1 flex items-center justify-between gap-3 md:hidden">
           <span className="truncate text-[11px] font-light text-muted-foreground opacity-75 md:hidden" title={file.projectId ? selectedVersionMetadata : `Recorded ${formatCreatedDate(file)}`}>
@@ -1928,13 +1929,12 @@ const AudioCard = memo(function AudioCard({
                   {instruments.length === 0 ? (
                     <span className="shrink-0 text-xs font-light text-muted-foreground/65">None</span>
                   ) : instruments.map(tag => (
-                    <button
+                    <span
                       key={`instrument-${tag}`}
-                      type="button"
                       className="pointer-events-none shrink-0 rounded border border-border/70 bg-muted/35 px-2 py-0.5 text-xs text-[#7fa6c9] shadow-inner shadow-black/10"
                     >
                       {displayTag(tag)}
-                    </button>
+                    </span>
                   ))}
                 </div>
               </div>
@@ -1971,13 +1971,12 @@ const AudioCard = memo(function AudioCard({
                   {vibes.length === 0 ? (
                     <span className="shrink-0 text-xs font-light text-muted-foreground/65">None</span>
                   ) : vibes.map(tag => (
-                    <button
+                    <span
                       key={`vibe-${tag}`}
-                      type="button"
                       className="pointer-events-none shrink-0 rounded border border-border/70 bg-muted/35 px-2 py-0.5 text-xs text-[#7fa6c9] shadow-inner shadow-black/10"
                     >
                       {displayTag(tag)}
-                    </button>
+                    </span>
                   ))}
                 </div>
               </div>
@@ -2012,6 +2011,7 @@ const AudioCard = memo(function AudioCard({
                 {(canEdit || hasNotes) && (
                   <button
                     type="button"
+                    aria-expanded={showNotes} aria-label="Notes"
                     onClick={() => setShowNotes(prev => !prev)}
                     className={`col-span-2 row-start-1 inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap border-b border-r border-border/70 px-2 py-1.5 text-xs transition sm:min-h-0 sm:flex-none sm:gap-2 sm:border-b-0 sm:px-4 sm:text-sm ${
                       hasNotes
@@ -2027,6 +2027,7 @@ const AudioCard = memo(function AudioCard({
                 )}
                 <button
                   type="button"
+                  aria-expanded={showComments} aria-label={`Comments ${comments.length}`}
                   onClick={() => setShowComments(prev => !prev)}
                   className={`row-start-1 inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap border-b border-r border-border/70 px-2 py-1.5 text-xs transition sm:min-h-0 sm:flex-none sm:gap-2 sm:border-b-0 sm:px-4 sm:text-sm ${
                     canEdit || hasNotes ? 'col-span-2' : 'col-span-3'
@@ -2043,7 +2044,8 @@ const AudioCard = memo(function AudioCard({
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setShowCollections(prev => !prev); window.dispatchEvent(new Event('collections-changed')); }}
+                  aria-label="Collections" aria-expanded={showCollections}
+                  onClick={() => { if (!showCollections) window.dispatchEvent(new Event('collections-changed')); setShowCollections(!showCollections); }}
                   className={`row-start-1 inline-flex min-h-9 min-w-0 items-center justify-center gap-1 whitespace-nowrap border-b border-border/70 px-2 py-1.5 text-xs transition sm:min-h-0 sm:flex-none sm:gap-2 sm:border-b-0 sm:border-r sm:px-4 sm:text-sm ${
                     canEdit || hasNotes ? 'col-span-2' : 'col-span-3'
                   } ${
@@ -2070,7 +2072,7 @@ const AudioCard = memo(function AudioCard({
                   }`}
                   disabled={!file.canUploadVersion}
                   title={!file.canUploadVersion ? 'Archive access is required to add versions' : undefined}
-                  aria-expanded={showUpload}
+                  aria-label="Upload version" aria-expanded={showUpload}
                 >
                   <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.7} d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 14v5h14v-5" />
@@ -2102,6 +2104,7 @@ const AudioCard = memo(function AudioCard({
                   <button
                     key={tag}
                     type="button"
+                    disabled={savingTags} aria-pressed={selected}
                     onClick={() => toggleTag('instruments', tag)}
                     className={`rounded border px-2 py-1 text-xs transition ${
                       selected
@@ -2125,6 +2128,7 @@ const AudioCard = memo(function AudioCard({
                   <button
                     key={tag}
                     type="button"
+                    disabled={savingTags} aria-pressed={selected}
                     onClick={() => toggleTag('vibes', tag)}
                     className={`rounded border px-2 py-1 text-xs transition ${
                       selected
@@ -2153,7 +2157,7 @@ const AudioCard = memo(function AudioCard({
                     onMouseEnter={() => setHoveredAdamRating(star)}
                     onMouseLeave={() => setHoveredAdamRating(0)}
                     className={`inline-flex h-8 w-7 items-center justify-center ${star <= displayedAdamRating ? adamRatingColorClass : emptyRatingColorClass}`}
-                    aria-label={`Set ${adminName}'s rating to ${star} stars`}
+                    aria-pressed={adamRating === star} aria-label={`Set ${adminName}'s rating to ${star} stars`}
                     title={`Set ${adminName}'s rating to ${star}`}
                   >
                     <StarIcon filled={star <= displayedAdamRating} />
@@ -2193,7 +2197,8 @@ const AudioCard = memo(function AudioCard({
                     <button
                       key={star}
                       type="button"
-                      onClick={() => handleUserRatingChange(star)}
+                      aria-label={`Set your rating to ${star} stars`} aria-pressed={currentUserRating === star}
+                    onClick={() => handleUserRatingChange(star)}
                       onMouseEnter={() => setHoveredUserRating(star)}
                       onMouseLeave={() => setHoveredUserRating(0)}
                       className={`inline-flex h-8 w-7 items-center justify-center ${star <= displayedUserRating ? userRatingColorClass : emptyRatingColorClass}`}
@@ -2219,7 +2224,7 @@ const AudioCard = memo(function AudioCard({
                   onMouseEnter={() => setHoveredAdamRating(star)}
                   onMouseLeave={() => setHoveredAdamRating(0)}
                   className={`inline-flex h-6 w-5 items-center justify-center ${star <= displayedAdamRating ? adamRatingColorClass : emptyRatingColorClass}`}
-                  aria-label={`Set ${adminName}'s rating to ${star} stars`}
+                  aria-pressed={adamRating === star} aria-label={`Set ${adminName}'s rating to ${star} stars`}
                   title={`Set ${adminName}'s rating to ${star}`}
                 >
                   <StarIcon filled={star <= displayedAdamRating} />
@@ -2259,6 +2264,7 @@ const AudioCard = memo(function AudioCard({
                   <button
                     key={star}
                     type="button"
+                    aria-label={`Set your rating to ${star} stars`} aria-pressed={currentUserRating === star}
                     onClick={() => handleUserRatingChange(star)}
                     onMouseEnter={() => setHoveredUserRating(star)}
                     onMouseLeave={() => setHoveredUserRating(0)}
@@ -2338,6 +2344,7 @@ const AudioCard = memo(function AudioCard({
                 <textarea
                   value={newComment}
                   onChange={(event) => setNewComment(event.target.value)}
+                  aria-label="Add a comment" maxLength={4000}
                   placeholder="Add a comment..."
                   className="min-h-20 w-full resize-y border-0 bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
                 />
@@ -2363,7 +2370,7 @@ const AudioCard = memo(function AudioCard({
                   <button
                     type="button"
                     onClick={addComment}
-                    disabled={!newComment.trim()}
+                    disabled={commentPending || !newComment.trim()}
                     className="ml-auto rounded bg-accent px-3 py-2 text-xs text-accent-foreground transition hover:bg-accent/90 disabled:opacity-50"
                   >
                     Add Comment
@@ -2501,12 +2508,13 @@ const AudioCard = memo(function AudioCard({
 });
 
 export default function Library({ collectionId }: { collectionId?: string }) {
-  const router = useRouter();
   const [accessibleCollections, setAccessibleCollections] = useState<CollectionView[]>([]);
   const [collectionsLoading, setCollectionsLoading] = useState(true);
   const [collectionsError, setCollectionsError] = useState('');
   const [selectedCollection, setSelectedCollection] = useState<CollectionView | null>(null);
-  const playlistRevision = selectedCollection ? JSON.stringify([selectedCollection.name, selectedCollection.visibility, selectedCollection.songIds]) : '';
+  const playlistRevision = useMemo(() => selectedCollection
+    ? JSON.stringify([selectedCollection.name, selectedCollection.visibility, selectedCollection.songIds])
+    : '', [selectedCollection]);
   const onCollectionChange = useCallback((collection: CollectionView) => {
     setSelectedCollection(collection);
     setAccessibleCollections(previous => previous.map(item => item.id === collection.id ? collection : item));
@@ -2531,6 +2539,8 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     window.addEventListener('collections-changed', load);
     return () => { active = false; window.removeEventListener('focus', load); window.removeEventListener('collections-changed', load); };
   }, []);
+  const [libraryLoaded, setLibraryLoaded] = useState(false);
+  const [sessionError, setSessionError] = useState('');
   const [loadError, setLoadError] = useState(false);
   const [files, setFiles] = useState<AudioFile[]>([]);
   const [currentUser, setCurrentUser] = useState<ArchiveUser | null>(null);
@@ -2610,54 +2620,68 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   const adminName = collectionId ? 'Archive Admin' : accountUsers.find(user => user.id === currentArchive?.ownerId)?.name || 'Archive Admin';
 
   useEffect(() => {
-    fetch('/api/session')
-      .then(res => res.json())
+    const controller = new AbortController();
+    fetch('/api/session', { signal: controller.signal })
+      .then(res => { if (!res.ok) throw new Error(); return res.json(); })
       .then((data: { user: ArchiveUser | null; users: ArchiveUser[]; settings?: { archiveName?: string; defaultInstruments?: string[]; defaultVibes?: string[]; legacyDefaults?: boolean } }) => {
+        if (controller.signal.aborted) return;
+        if (!data.user) { window.location.replace(new URL('/login', window.location.origin).href); return; }
         initialSettings.current = data.settings || {};
         setCurrentUser(data.user);
         setAccountUsers(data.users);
-      });
+      }).catch(() => { if (!controller.signal.aborted) setSessionError('Session unavailable.'); });
+    return () => controller.abort();
 
   }, [collectionId]);
 
   useEffect(() => {
     let active = true;
-    if (!collectionId && currentArchive === undefined) return;
-    fetch(`/api/files?view=metadata${collectionId ? `&collection=${encodeURIComponent(collectionId)}` : currentArchive ? `&archive=${encodeURIComponent(currentArchive.id)}` : ''}`)
+    if (collectionId ? !playlistRevision : currentArchive === undefined) return;
+    const controller = new AbortController();
+    fetch(`/api/files?view=metadata${collectionId ? `&collection=${encodeURIComponent(collectionId)}` : currentArchive ? `&archive=${encodeURIComponent(currentArchive.id)}` : ''}`, { signal: controller.signal })
       .then(res => { if (!res.ok) throw new Error('Library unavailable'); return res.json(); })
       .then((data: AudioFile[]) => {
         if (!active) return;
+        setLibraryLoaded(true);
         setLoadError(false);
         const normalizedFiles = data.map(f => ({ ...f, year: f.year || new Date().getFullYear() }));
         setFiles(normalizedFiles);
         setInstrumentOptions(prev => Array.from(new Set([...prev, ...normalizedFiles.flatMap(file => getTags(file, 'instruments', 'instrument'))])));
         setVibeOptions(prev => Array.from(new Set([...prev, ...normalizedFiles.flatMap(file => getTags(file, 'vibes', 'vibe'))])));
       }).catch(() => { if (active) setLoadError(true); });
-    return () => { active = false; };
+    return () => { active = false; controller.abort(); };
   }, [collectionId, playlistRevision, currentArchive]);
 
   useEffect(() => {
     if (collectionId) return;
-    const loadInbox = () => {
-      fetch('/api/inbox')
-        .then(res => res.ok ? res.json() : { inbox: [] })
-        .then((data: { inbox?: InboxMessage[] }) => {
-          setInboxMessages(Array.isArray(data.inbox) ? data.inbox : []);
-        });
+    const controller = new AbortController();
+    let pending = false;
+    const loadInbox = async () => {
+      if (pending || document.hidden) return;
+      pending = true;
+      try {
+        const response = await fetch('/api/inbox', { signal: controller.signal });
+        if (!response.ok) return;
+        const { inbox } = await response.json();
+        if (!controller.signal.aborted && Array.isArray(inbox)) setInboxMessages(inbox);
+      } catch { /* Keep the last successful inbox until the next refresh. */ }
+      finally { pending = false; }
     };
 
     loadInbox();
     window.addEventListener('focus', loadInbox);
     const intervalId = window.setInterval(loadInbox, 60000);
     return () => {
+      controller.abort();
       window.removeEventListener('focus', loadInbox);
       window.clearInterval(intervalId);
     };
   }, [collectionId]);
 
   const logout = async () => {
-    await fetch('/api/session', { method: 'DELETE' });
-    router.push('/login');
+    const response = await fetch('/api/session', { method: 'DELETE' }).catch(() => null);
+    if (!response?.ok) { setSessionError('Logout failed. You are still signed in.'); return; }
+    window.location.replace(new URL('/login', window.location.origin).href);
   };
 
   const compareFiles = useCallback((a: AudioFile, b: AudioFile) => {
@@ -2793,7 +2817,8 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   const sortedFilteredFiles = useMemo(() => {
     const matches = files.filter(matchesFilters);
     if (sortBy !== 'playlist' || !selectedCollection) return matches.sort(compareFiles);
-    const position = (file: AudioFile) => Math.min(...[file.id, ...(file.uploads || []).map(upload => upload.id)].map(id => { const index = selectedCollection.songIds.indexOf(id); return index < 0 ? Infinity : index; }));
+    const order = new Map(selectedCollection.songIds.map((id, index) => [id, index]));
+    const position = (file: AudioFile) => Math.min(...[file.id, ...(file.uploads || []).map(upload => upload.id)].map(id => order.get(id) ?? Infinity));
     return matches.filter(file => Number.isFinite(position(file))).sort((a, b) => position(a) - position(b));
   }, [compareFiles, files, matchesFilters, sortBy, selectedCollection]);
 
@@ -2890,7 +2915,8 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     ? Math.min(renderedFiles.length, targetTrackIndex + RENDER_BATCH_SIZE)
     : renderLimit;
 
-  const activeTrackIndex = activeTrack ? renderedFiles.findIndex(file => file.id === getProjectId(activeTrack)) : -1;
+  const activeTrackIndex = useMemo(() => activeTrack
+    ? renderedFiles.findIndex(file => file.id === getProjectId(activeTrack)) : -1, [activeTrack, renderedFiles]);
 
   const playbackPreloadFileIds = useMemo(() => {
     const ids = new Set<string>();
@@ -3415,8 +3441,8 @@ export default function Library({ collectionId }: { collectionId?: string }) {
 
     const res = await fetch(`/api/inbox/${encodeURIComponent(message.id)}`, {
       method: 'PUT',
-    });
-    if (!res.ok) {
+    }).catch(() => null);
+    if (!res?.ok) {
       setInboxMessages(prev => prev.map(existing => (
         existing.id === message.id ? { ...existing, readAt: undefined } : existing
       )));
@@ -3568,6 +3594,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   return (
     <div className={theme.theme} style={archivePaletteStyle(collectionId ? selectedCollection?.palette : currentArchive?.palette)}>
     <div className="archive-shell min-h-screen text-foreground">
+      {sessionError && <div role="alert">{sessionError} <button onClick={() => window.location.reload()}>Reload</button></div>}
       {loadError && <div role="alert">Library could not be loaded. <button onClick={() => window.location.reload()}>Retry</button></div>}
       <header className="mx-auto grid h-auto max-w-[1800px] grid-cols-1 items-center gap-3 border-b border-border/40 px-3 py-3 sm:grid-cols-[1fr_auto_1fr] sm:px-4">
         <div className="hidden sm:block" />
@@ -4208,7 +4235,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
             </div>
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
               <label className="text-sm text-muted-foreground">Sort by:</label>
-              <select
+              <select aria-label="Sort songs by"
                 value={sortBy === 'adamsRatingRandom' ? 'adamsRating' : sortBy}
                 onChange={(e) => setSortBy(e.target.value as SortBy)}
                 className="min-h-9 flex-1 rounded border border-border/65 bg-background/40 px-3 py-1.5 text-sm text-foreground outline-none transition focus:border-accent/60 sm:flex-none"
@@ -4237,8 +4264,24 @@ export default function Library({ collectionId }: { collectionId?: string }) {
             </div>
           </div>
           <div className="overflow-visible rounded-b-md border border-border/65 bg-[#0b0f14]/92 shadow-2xl shadow-black/20">
-            {!collectionId && currentArchive && files.length === 0 && !loadError && <p className="px-5 py-10 text-sm text-muted-foreground">No recordings in this archive yet.{canManage && <> <Link className="text-accent hover:underline" href={`/upload?archive=${encodeURIComponent(currentArchive.id)}`}>Upload your first recording</Link>.</>}</p>}
-            {collectionId && selectedCollection && files.length === 0 && !loadError && <p className="px-5 py-10 text-sm text-muted-foreground">{selectedCollection.canEdit ? 'No songs yet. Add songs to start this collection.' : 'No songs in this collection yet.'}</p>}
+            {!collectionId && currentArchive && libraryLoaded && files.length === 0 && !loadError && <p className="px-5 py-10 text-sm text-muted-foreground">No recordings in this archive yet.{canManage && <> <Link className="text-accent hover:underline" href={`/upload?archive=${encodeURIComponent(currentArchive.id)}`}>Upload your first recording</Link>.</>}</p>}
+            {collectionId && selectedCollection && libraryLoaded && files.length === 0 && !loadError && <p className="px-5 py-10 text-sm text-muted-foreground">{selectedCollection.canEdit ? 'No songs yet. Add songs to start this collection.' : 'No songs in this collection yet.'}</p>}
+            {!libraryLoaded && !loadError && (currentArchive || selectedCollection) && <p role="status" className="p-5 text-sm text-muted-foreground">Loading recordings…</p>}
+            {libraryLoaded && !loadError && files.length > 0 && filteredFiles.length === 0 && !targetTrackId && (
+              <div role="status" className="px-5 py-10 text-center text-sm text-muted-foreground">
+                <p>No recordings match the current filters.</p>
+                <button type="button" className="mt-3 rounded border border-border px-4 py-2 text-accent" onClick={() => {
+                  setSearchQuery(''); setRandomTrackIds(null); setShowActivity(false);
+                  setLikedOnly(false); setUntaggedOnly(false);
+                  setSelectedInstruments([]); setExcludedInstruments([]);
+                  setSelectedVibes([]); setExcludedVibes([]);
+                  setSelectedYears([]); setExcludedYears([]);
+                  setSelectedFinishes([]); setExcludedFinishes([]);
+                  setSelectedAdamRatings([]); setExcludedAdamRatings([]);
+                  setSelectedInteractionUsers([]); setExcludedInteractionUsers([]);
+                }}>Show all recordings</button>
+              </div>
+            )}
             {displayedFiles.map(file => {
               const hiddenActiveTrack = Boolean(activeTrack && getProjectId(activeTrack) === file.id && !visibleFileIds.has(file.id));
               if (!currentUser) return null;

@@ -1,12 +1,19 @@
 # Security deployment notes
 
+## December 2026 refresh
+
+Use the [redeployment guide](docs/redeployment.md) for current instructions. Next.js and its lint configuration are pinned to 16.5.3. The refreshed lockfile passed npm audit on December 19. Historical dependency reports below describe earlier releases. Repeat the audit before each deployment.
+
+Production browser writes require a matching HTTPS Origin when supplied. Set ARCHIVE_ALLOWED_HOSTS for proxy deployment. Protect the origin and trust forwarded client addresses only with an overwriting proxy. External storage no longer implicitly imports credentials from the checkout. Set ARCHIVE_LEGACY_AUTH_DIR explicitly if production relied on a second credential directory. JSON remains readable. Use the [verified offline conversion](docs/redeployment.md) before enabling ARCHIVE_STORAGE_FORMAT=sqlite. Back up the entire stopped storage root, including the database, format marker and sidecar files. Unreadable settings now require recovery from backup.
+
+
 The archive stores user data and uploads outside of Git in `ARCHIVE_STORAGE_DIR` or `./data`.
 Do not copy a development `data` directory over the production storage directory during deploys.
 
 ## Required production environment
 
 - `ARCHIVE_AUTH_SECRET`: long random secret used to sign sessions and verify legacy password hashes. Set this before starting the app in production.
-- `ARCHIVE_STORAGE_DIR`: absolute path to the production storage directory that contains `data.json`, `uploads`, `stems`, `users.json`, and `accounts.json`.
+- `ARCHIVE_STORAGE_DIR`: absolute path to the production storage directory that contains `recordings.sqlite` with `storage-format.json` (legacy archives use `data.json`), `uploads`, `stems`, `users.json`, and `accounts.json`.
 
 New archives have no default password. Set `ARCHIVE_ACCOUNT_CODES='{"adam":"choose-a-long-unique-password"}'` explicitly for initial setup. The first successful login persists a salted scrypt hash; then remove this setting and restart. User passwords created or changed in production must be at least eight characters.
 

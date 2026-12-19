@@ -60,3 +60,13 @@ export const cleanupStorageFile = (filePath: string) => {
     console.error('Storage cleanup failed', filePath, error);
   }
 };
+
+export const getContentDisposition = (downloadName: string | undefined): Record<string, string> => {
+  if (!downloadName) return {};
+
+  const safeName = getSafeDownloadName(downloadName);
+  const fallbackName = safeName.replace(/[^\x20-\x7e]/g, '_');
+  return {
+    'Content-Disposition': `attachment; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
+  };
+};

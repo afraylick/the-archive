@@ -1,5 +1,5 @@
 import fs from 'fs';
-import { getArchiveIndex } from './archive-index';
+import { getActiveRecord, getArchiveIndex } from './archive-index';
 import { archiveForRecording, readArchives } from './archives';
 import { getStemPath, getStorageRoot, getUploadPath, isSafeStorageId } from './storage';
 import { UploadError } from './stream-upload';
@@ -72,7 +72,7 @@ export function reserveUploadQuota(userId: string, replacement?: { key: string; 
   };
 }
 export function stemReplacementCredit(recordId: string, userId: string) {
-  const record = getArchiveIndex().byId.get(recordId);
+  const record = getActiveRecord(recordId);
   const stems = record?.stems as { id: string; uploadedBy?: string } | undefined;
   const ownerId = record && ((record.uploadedBy as string | undefined) || archiveForRecording(record)?.ownerId || 'adam');
   return { stemId: stems?.id, key: `stems:${recordId}`, credit: stems && (stems.uploadedBy || ownerId) === userId && isSafeStorageId(stems.id) ? fileSize(getStemPath(stems.id)) : 0 };

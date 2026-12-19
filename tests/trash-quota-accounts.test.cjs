@@ -18,7 +18,7 @@ const upload = load('app/api/upload/route.ts'); const stems = load('app/api/file
 const ctx = id => ({ params: Promise.resolve({ id }) });
 const req = (url, user = 'adam', method = 'GET', body) => new NextRequest(`http://test.local${url}`, { method, headers: { cookie: `archive_session=${auth.createSessionToken(user)}` }, ...(body === undefined ? {} : { body: body instanceof FormData ? body : JSON.stringify(body) }) });
 const save = records => json.writeJsonAtomic(storage.getDataFilePath(), records); const read = () => json.readArchive();
-const form = (field, name = 'sample.wav', bytes = 44) => { const body = new FormData(); const data = Buffer.alloc(bytes); if (name.endsWith('.wav')) { data.write('RIFF'); data.write('WAVE', 8); } body.append(field, new File([data], name)); return body; };
+const form = (field, name = 'sample.wav', bytes = 44) => { const body = new FormData(); const data = Buffer.alloc(bytes); if (name.endsWith('.zip')) data.writeUInt32LE(0x04034b50); if (name.endsWith('.wav')) { data.write('RIFF'); data.write('WAVE', 8); } body.append(field, new File([data], name)); return body; };
 async function setup() {
   process.env.ARCHIVE_STORAGE_DIR = fs.mkdtempSync(path.join(scratch, 'store-')); storage.ensureStorageDirs(); auth.getPublicUsers();
   await auth.setUserPasscode('adam', 'owner-password'); const alice = await auth.createUser('Alice', 'alice-password'); const bob = await auth.createUser('Bob', 'bob-password');

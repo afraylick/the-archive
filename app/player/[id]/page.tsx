@@ -5,7 +5,7 @@ import { mutateRecording, type MetadataChanges } from '@/lib/recording-mutations
 
 import { useEffect, useRef, useState, useMemo, use } from 'react';
 import WaveSurfer from 'wavesurfer.js';
-import { disposePlayer, seekToProgress, playSafely, needsMp3SampleTable } from '@/lib/playback';
+import { disposePlayer, seekAndPlay, playSafely, getPlaybackAudioUrl } from '@/lib/playback';
 import { isValidWaveformCache } from '@/lib/waveform';
 
 declare global {
@@ -23,20 +23,6 @@ const TAG_LABELS: Record<string, string> = {
 
 const displayTag = (tag: string) => TAG_LABELS[tag.toLowerCase()] || tag.replace(/\b\w/g, char => char.toUpperCase());
 const normalizeTag = (tag: string) => TAG_LABELS[tag.toLowerCase()] || tag;
-
-const isMobilePlaybackDevice = () => {
-  if (typeof navigator === 'undefined') return false;
-
-  const userAgent = navigator.userAgent || '';
-  return /Android|webOS|iPhone|iPad|iPod|Mobile/i.test(userAgent)
-    || (/Macintosh/i.test(userAgent) && navigator.maxTouchPoints > 1);
-};
-
-const getPlaybackAudioUrl = (id: string) => {
-  const baseUrl = `/api/files/${encodeURIComponent(id)}/audio`;
-  if (typeof navigator !== 'undefined' && needsMp3SampleTable(id, navigator.userAgent)) return `${baseUrl}?format=mp4`;
-  return isMobilePlaybackDevice() ? `${baseUrl}?format=mobile` : baseUrl;
-};
 
 const getRatingColor = (rating: number) => {
   const colors = {
@@ -71,6 +57,8 @@ const RatingInput = ({ value, onChange }: { value: number; onChange: (rating: nu
         <button
           key={star}
           type="button"
+          aria-label={`Rate ${star} out of 5`}
+          aria-pressed={star === value}
           onClick={() => onChange(star)}
           onMouseEnter={() => setHoveredRating(star)}
           onMouseLeave={() => setHoveredRating(0)}
@@ -84,6 +72,7 @@ const RatingInput = ({ value, onChange }: { value: number; onChange: (rating: nu
 };
 
 interface AudioFile {
+  archiveId?: string;
   archivePalette?: ArchivePaletteId;
   canEdit?: boolean;
   archiveOwnerId?: string;
@@ -122,6 +111,8 @@ const getTags = (file: AudioFile, pluralKey: 'instruments' | 'vibes', singularKe
 export default function PlayerPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const [loadError, setLoadError] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [posting, setPosting] = useState(false);
   const [playbackError, setPlaybackError] = useState('');
   const [file, setFile] = useState<AudioFile | null>(null);
   const [currentUser, setCurrentUser] = useState<ArchiveUser | null>(null);
@@ -155,49 +146,43 @@ export default function PlayerPage({ params }: { params: Promise<{ id: string }>
   };
 
   useEffect(() => {
-    fetch('/api/session')
-      .then(res => res.json())
-      .then((data: { user: ArchiveUser | null; users: ArchiveUser[]; settings?: { defaultInstruments?: string[]; defaultVibes?: string[] } }) => {
-        setCurrentUser(data.user);
-        setAccountUsers(data.users);
-        setInstrumentOptions(prev => Array.from(new Set([...prev, ...(data.settings?.defaultInstruments || [])])));
-        setVibeOptions(prev => Array.from(new Set([...prev, ...(data.settings?.defaultVibes || [])])));
-      });
-
-    fetch('/api/files?view=metadata&scope=accessible')
-      .then(res => { if (!res.ok) throw new Error('Library unavailable'); return res.json(); })
-      .then(async (files: AudioFile[]) => {
-        const updatedFiles = files.map(f => ({ ...f, year: f.year || new Date().getFullYear() }));
-        const f = updatedFiles.flatMap(record => [record, ...(record.uploads || [])]).find(f => f.id === id);
-        setInstrumentOptions(prev => Array.from(new Set([...prev, ...updatedFiles.flatMap(file => getTags(file, 'instruments', 'instrument'))])));
-        setVibeOptions(prev => Array.from(new Set([...prev, ...updatedFiles.flatMap(file => getTags(file, 'vibes', 'vibe'))])));
-        if (f) {
-          const response = await fetch(`/api/files/${encodeURIComponent(f.id)}/waveform`);
-          if (response.ok) Object.assign(f, await response.json());
-        }
-        if (!f) throw new Error("Recording not found");
-        setFile(f);
-        if (f) {
-          setEditInstruments(getTags(f, 'instruments', 'instrument'));
-          setEditVibes(getTags(f, 'vibes', 'vibe'));
-          setEditMyRating(f.ratings?.[f.archiveOwnerId || 'adam'] || f.myRating);
-        }
-      }).catch(() => setLoadError(true));
+    const controller = new AbortController();
+    const { signal } = controller;
+    const read = async (url: string) => {
+      const response = await fetch(url, { signal });
+      if (!response.ok) throw new Error('Recording unavailable');
+      return response.json();
+    };
+    void Promise.all([
+      read('/api/session'),
+      read(`/api/files?view=player&scope=accessible&id=${encodeURIComponent(id)}`),
+      read(`/api/files/${encodeURIComponent(id)}/waveform`).catch(() => ({})),
+    ]).then(([session, result, waveform]) => {
+      if (signal.aborted) return;
+      if (!session.user) throw new Error('Session expired');
+      const f: AudioFile = { ...result.file, ...waveform };
+      setCurrentUser(session.user);
+      setAccountUsers(session.users);
+      setInstrumentOptions([...new Set<string>([...(session.settings?.defaultInstruments || []), ...result.instruments])]);
+      setVibeOptions([...new Set<string>([...(session.settings?.defaultVibes || []), ...result.vibes.map(normalizeTag)])]);
+      setFile(f);
+      setEditInstruments(getTags(f, 'instruments', 'instrument'));
+      setEditVibes(getTags(f, 'vibes', 'vibe'));
+      setEditMyRating(f.ratings?.[f.archiveOwnerId || 'adam'] ?? f.myRating);
+    }).catch(() => { if (!signal.aborted) setLoadError(true); });
+    return () => controller.abort();
   }, [id]);
 
   // Global spacebar to pause/resume current audio
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || (e.target instanceof HTMLElement && e.target.isContentEditable))) {
-        e.preventDefault();
-        if (globalThis.currentActiveWaveSurfer) {
-          if (globalThis.currentActiveWaveSurfer.isPlaying()) {
-            globalThis.currentActiveWaveSurfer.pause();
-          } else {
-            playSafely(globalThis.currentActiveWaveSurfer);
-          }
-        }
-      }
+      if (e.code !== 'Space' || e.repeat || (e.target instanceof HTMLElement &&
+        (e.target.isContentEditable || e.target.closest('button, input, textarea, select, a, summary')))) return;
+      const player = wavesurferRef.current;
+      if (!player) return;
+      e.preventDefault();
+      if (player.isPlaying()) player.pause();
+      else playSafely(player);
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
@@ -226,7 +211,7 @@ export default function PlayerPage({ params }: { params: Promise<{ id: string }>
         duration: cachedWaveform ? file.waveformDuration : useMobileStreamingFallback ? MOBILE_PLACEHOLDER_DURATION : undefined,
       });
       const mediaElement = wavesurferRef.current.getMediaElement();
-      mediaElement.preload = 'auto';
+      mediaElement.preload = 'metadata';
       mediaElement.setAttribute('playsinline', '');
 
       const player = wavesurferRef.current;
@@ -237,13 +222,11 @@ export default function PlayerPage({ params }: { params: Promise<{ id: string }>
       if (!globalThis.waveSurfers) globalThis.waveSurfers = [];
       globalThis.waveSurfers.push(wavesurferRef.current);
 
-      // Event listeners for debugging
-      wavesurferRef.current.on('ready', () => console.log('WaveSurfer ready for', file.id));
-      wavesurferRef.current.on('error', handleError);
-      wavesurferRef.current.on('pause', () => console.log('Paused', file.id));
-
-      // When this starts playing, pause others
-      wavesurferRef.current.on('play', () => {
+      player.on('error', handleError);
+      player.on('pause', () => setPlaying(false));
+      player.on('finish', () => setPlaying(false));
+      player.on('play', () => {
+        setPlaying(true);
         setPlaybackError('');
         globalThis.currentActiveWaveSurfer = wavesurferRef.current;
         globalThis.waveSurfers.forEach(ws => {
@@ -267,7 +250,8 @@ export default function PlayerPage({ params }: { params: Promise<{ id: string }>
   }, [playbackFile]);
 
   const handleAddComment = async () => {
-    if (!file || !newComment.trim()) return;
+    if (!file || !newComment.trim() || posting) return;
+    setPosting(true);
     try {
       const response = await fetch(`/api/files/${encodeURIComponent(id)}/comments`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -276,9 +260,11 @@ export default function PlayerPage({ params }: { params: Promise<{ id: string }>
       if (!response.ok) throw new Error('Comment failed');
       const data = await response.json();
       setFile(prev => prev ? { ...prev, comments: data.comments } : prev);
-      setNewComment('');
+      setNewComment(current => current === newComment ? '' : current);
     } catch {
       alert('Failed to add comment');
+    } finally {
+      setPosting(false);
     }
   };
 
@@ -308,31 +294,31 @@ export default function PlayerPage({ params }: { params: Promise<{ id: string }>
 
   return (
     <div className="container mx-auto p-4 bg-background text-foreground min-h-screen" style={archivePaletteStyle(file.archivePalette)}>
-      <h1 className="text-2xl font-bold mb-4">{file.name}</h1>
+      <h1 className="text-2xl font-bold mb-4 break-words">{file.name}</h1>
       {playbackError && <p role="alert">{playbackError}</p>}
       <div ref={waveformRef} className="mb-4 cursor-pointer" onClick={(e) => {
         if (wavesurferRef.current) {
           const rect = wavesurferRef.current.getWrapper().getBoundingClientRect();
           const x = e.clientX - rect.left;
           const progress = x / rect.width;
-          seekToProgress(wavesurferRef.current, progress);
-          playSafely(wavesurferRef.current);
+          seekAndPlay(wavesurferRef.current, progress);
         }
       }}></div>
-      <button 
-        onClick={() => wavesurferRef.current?.stop()} 
-        className="bg-red-500 text-white px-4 py-2 rounded hover:bg-red-600 mb-4 flex items-center justify-center"
-      >
-        <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20">
-          <path d="M6 4h8v12H6V4z"/>
-        </svg>
-      </button>
+      <div className="mb-4 flex gap-3">
+        <button type="button" className="rounded bg-accent px-5 py-2 text-accent-foreground" onClick={() => {
+          const player = wavesurferRef.current;
+          if (player?.isPlaying()) player.pause();
+          else if (player) playSafely(player);
+        }}>{playing ? 'Pause' : 'Play'}</button>
+        <button type="button" className="rounded border border-border px-4 py-2" onClick={() => wavesurferRef.current?.stop()}>Stop</button>
+        <a className="ml-auto self-center text-accent" href={`/?archive=${encodeURIComponent(file.archiveId || 'adam')}&track=${encodeURIComponent(file.id)}`}>Back to archive</a>
+      </div>
       <div className="mb-4">
         <p className="text-muted-foreground">Instrument: {instruments.map(displayTag).join(', ') || 'None'}</p>
         <p className="text-muted-foreground">Vibe: {vibes.map(displayTag).join(', ') || 'None'}</p>
         <p className="text-muted-foreground">Finish: {file.finish || 'None'}</p>
         <p className="text-muted-foreground">Year: {file.year || 'N/A'}</p>
-        <p className="text-muted-foreground">{adminName}&apos;s Rating: {file.ratings?.[ownerId] || file.myRating}/5</p>
+        <p className="text-muted-foreground">{adminName}&apos;s Rating: {file.ratings?.[ownerId] ?? file.myRating}/5</p>
         {currentUser && currentUser.id !== ownerId && (
           <p className="text-muted-foreground">Your Rating: {file.ratings?.[currentUser.id] || file.userRating}/5</p>
         )}
@@ -390,12 +376,13 @@ export default function PlayerPage({ params }: { params: Promise<{ id: string }>
           <p key={i} className="text-muted-foreground">{c.text}</p>
         ))}
         <textarea
+          maxLength={4000} aria-label="Add a comment"
           value={newComment}
           onChange={(e) => setNewComment(e.target.value)}
           className="w-full p-2 border border-border rounded bg-background text-foreground"
           placeholder="Add a comment"
         />
-        <button onClick={handleAddComment} className="mt-2 bg-accent text-accent-foreground px-4 py-2 rounded hover:bg-accent/80">
+        <button disabled={posting || !newComment.trim()} onClick={handleAddComment} className="mt-2 bg-accent text-accent-foreground px-4 py-2 rounded hover:bg-accent/80">
           Add Comment
         </button>
       </div>}

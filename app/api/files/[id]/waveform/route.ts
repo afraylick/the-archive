@@ -1,9 +1,8 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import { recordingAccess } from '@/lib/recording-access';
 import { getIndexedWaveform } from '@/lib/archive-index';
-import { updateArchive } from '@/lib/json-storage';
 import { NextRequest, NextResponse } from 'next/server';
-import { getSessionUser } from '@/lib/auth';
-import { getDataFilePath, getUploadPath, isSafeStorageId } from '@/lib/storage';
+import { getUploadPath, isSafeStorageId } from '@/lib/storage';
 import { generateServerWaveform } from '@/lib/server-waveform';
 import { WAVEFORM_CACHE_VERSION } from '@/lib/waveform';
 import fs from 'fs';
@@ -21,21 +20,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
   const { id } = await params;
 
   try {
-    const user = getSessionUser(req);
-    if (!user) {
-      return NextResponse.json({ error: 'Admin access required' }, { status: 403 });
-    }
-
-    const dataFile = getDataFilePath();
-    const data: AudioFileRecord[] = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8'))
-      : [];
-    const index = data.findIndex(item => item.id === id);
-    const file = data[index];
-    if (!file || !isSafeStorageId(file.id)) {
-      return NextResponse.json({ error: 'File not found' }, { status: 404 });
-    }
-
+    if (!isSafeStorageId(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
     const filePath = getUploadPath(id);
     if (!fs.existsSync(filePath)) {
       return NextResponse.json({ error: 'Audio file not found' }, { status: 404 });
@@ -44,21 +29,15 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     const generated = await generateServerWaveform(filePath);
     const latestAccess = recordingAccess(req, id, 'edit');
     if (latestAccess) return latestAccess;
-    let found = false;
-    updateArchive<AudioFileRecord>(current => {
-      const currentFile = current.find(item => item.id === id);
-      if (!currentFile || !fs.existsSync(filePath)) return undefined;
-      found = true;
-      return current.map(item => item.id === id ? {
-        ...item,
-        waveformPeaks: generated.waveformPeaks,
-        waveformDuration: generated.waveformDuration,
-        waveformCacheVersion: WAVEFORM_CACHE_VERSION,
-      } : item);
-    });
-    if (!found) {
+    const current = readRecords<AudioFileRecord>(id);
+    const file = current.find(item => item.id === id);
+    if (!file || !fs.existsSync(filePath)) {
       return NextResponse.json({ error: 'File was deleted during generation' }, { status: 404 });
     }
+    file.waveformPeaks = generated.waveformPeaks;
+    file.waveformDuration = generated.waveformDuration;
+    file.waveformCacheVersion = WAVEFORM_CACHE_VERSION;
+    saveRecords(current, id);
 
     return NextResponse.json({
       waveformPeaks: generated.waveformPeaks,
@@ -76,7 +55,6 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
 export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const accessError = recordingAccess(req, (await params).id, 'read');
   if (accessError) return accessError;
-  if (!getSessionUser(req)) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   const { id } = await params;
   if (!isSafeStorageId(id)) return NextResponse.json({ error: 'Invalid id' }, { status: 400 });
   try {

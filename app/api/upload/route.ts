@@ -1,16 +1,16 @@
+import { appendRecords } from '@/lib/recordings';
 import { reserveUploadQuota } from '@/lib/upload-quota';
 import { selectedArchive, canManageArchive } from '@/lib/archives';
 import { resolveCollectionMemberships } from '@/lib/collections';
 import { cleanupStorageFile } from '@/lib/storage';
-import { receiveUpload, UploadError } from '@/lib/stream-upload';
-import { updateArchive } from '@/lib/json-storage';
+import { receiveUpload, validateAudioUpload, UploadError } from '@/lib/stream-upload';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser, type UserId } from '@/lib/auth';
-import path from 'path';
+import { randomUUID } from 'node:crypto';
 import fs from 'fs';
 import { getCreatedAtWithYear, getRecordedDateFromFilename } from '@/lib/recorded-date';
 import { generateServerWaveform } from '@/lib/server-waveform';
-import { ensureStorageDirs, getUploadsDir } from '@/lib/storage';
+import { ensureStorageDirs, getUploadPath } from '@/lib/storage';
 import { WAVEFORM_CACHE_VERSION } from '@/lib/waveform';
 
 interface UploadMetadata {
@@ -107,7 +107,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Upload is too large' }, { status: 413 });
     }
 
-    const uploadsDir = getUploadsDir();
     ensureStorageDirs();
 
     const additions: AudioFileRecord[] = [];
@@ -121,10 +120,12 @@ export async function POST(req: NextRequest) {
       catch { throw new UploadError('Invalid upload metadata'); }
       if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) throw new UploadError('Invalid upload metadata');
 
-      // Generate unique filename
-      const ext = path.extname(file.name);
-      const filename = Date.now() + '-' + Math.random().toString(36).substr(2, 9) + '-' + i + ext;
-      const filepath = path.join(uploadsDir, filename);
+      if (metadata.finish !== undefined && (typeof metadata.finish !== 'string' || metadata.finish.length > 80)) throw new UploadError('Invalid finish');
+      if (metadata.createdAt !== undefined && (typeof metadata.createdAt !== 'string' || !Number.isFinite(Date.parse(metadata.createdAt)))) throw new UploadError('Invalid recorded date');
+      if (metadata.notes !== undefined && (typeof metadata.notes !== 'string' || metadata.notes.length > MAX_NOTES_LENGTH)) throw new UploadError('Use up to 10,000 characters per note');
+      const ext = validateAudioUpload(file);
+      const filename = `${Date.now()}-${randomUUID()}${ext}`;
+      const filepath = getUploadPath(filename);
 
       // Save file
       fs.renameSync(file.path, filepath);
@@ -196,7 +197,7 @@ export async function POST(req: NextRequest) {
     const keysByName = new Map(names.map((name, index) => [name, keys[index]]));
     additions.forEach(record => { record.collections = record.collections.map(name => keysByName.get(name)!); });
     quota.assertCapacity();
-    updateArchive<AudioFileRecord>(current => [...current, ...additions]);
+    appendRecords(additions);
     uncommitted.length = 0;
 
     return NextResponse.json({ message: 'Files uploaded successfully', results });

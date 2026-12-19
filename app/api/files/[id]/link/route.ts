@@ -1,10 +1,9 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import { recordingArchiveId } from '@/lib/archives';
 import { recordingAccess } from '@/lib/recording-access';
-import { writeJsonAtomic } from '@/lib/json-storage';
-import fs from 'fs';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
-import { getDataFilePath, isSafeStorageId } from '@/lib/storage';
+import { isSafeStorageId } from '@/lib/storage';
 
 interface AudioFileRecord {
   id: string;
@@ -35,10 +34,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return NextResponse.json({ error: 'Choose a different song' }, { status: 400 });
     }
 
-    const dataFile = getDataFilePath();
-    const data = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8')) as AudioFileRecord[]
-      : [];
+    const data = readRecords<AudioFileRecord>();
     const source = data.find(record => record.id === sourceId);
     const target = data.find(record => record.id === targetProjectId);
 
@@ -79,7 +75,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
       return record;
     });
 
-    writeJsonAtomic(dataFile, updatedData);
+    saveRecords(updatedData);
     return NextResponse.json({ sourceId, targetProjectId, movedIds });
   } catch (error) {
     console.error('Failed to link song variation', error);

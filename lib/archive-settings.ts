@@ -1,3 +1,4 @@
+import { storageFormat } from './archive-db.mjs';
 import { writeJsonAtomic } from '@/lib/json-storage';
 import fs from 'fs';
 import path from 'path';
@@ -22,7 +23,7 @@ const cleanStringArray = (value: unknown) => Array.isArray(value)
   : [];
 
 const createInitialSettings = (): ArchiveSettings => {
-  const legacyDefaults = fs.existsSync(getDataFilePath());
+  const legacyDefaults = storageFormat(getStorageRoot()) === 'sqlite' || fs.existsSync(getDataFilePath());
   return {
     version: 1,
     legacyDefaults,
@@ -39,6 +40,7 @@ export const getArchiveSettings = (): ArchiveSettings => {
     if (fs.existsSync(settingsFile)) {
       const stored = JSON.parse(fs.readFileSync(settingsFile, 'utf8')) as Partial<ArchiveSettings>;
       const legacyDefaults = Boolean(stored.legacyDefaults);
+      if (typeof stored.legacyDefaults !== 'boolean') throw new Error('Invalid archive settings');
       return {
         version: 1,
         legacyDefaults,
@@ -48,7 +50,7 @@ export const getArchiveSettings = (): ArchiveSettings => {
       };
     }
   } catch {
-    // Replace an unreadable settings file with safe defaults for this installation.
+    throw new Error('Archive settings are unreadable. Restore them from backup.');
   }
 
   const settings = createInitialSettings();

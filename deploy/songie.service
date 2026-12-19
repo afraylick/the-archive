@@ -1,0 +1,26 @@
+[Unit]
+Description=Songie audio archive
+After=local-fs.target
+RequiresMountsFor=/srv/songie/data
+
+[Service]
+Type=simple
+User=songie
+Group=songie
+WorkingDirectory=/opt/songie/current
+EnvironmentFile=/etc/songie/archive.env
+Environment=NODE_ENV=production
+ExecStartPre=/usr/bin/node scripts/check-existing.mjs
+ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
+Restart=on-failure
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/srv/songie/data /opt/songie/current/.next/cache
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

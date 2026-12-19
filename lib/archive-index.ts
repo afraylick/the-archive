@@ -1,14 +1,27 @@
 import fs from 'node:fs';
+import { recordingStore } from './recordings';
 import { getDataFilePath } from './storage';
 
 type RecordData = { id: string; waveformPeaks?: number[][]; [key: string]: unknown };
 type Index = { path: string; signature: string; metadata: RecordData[]; allMetadata: RecordData[]; byId: Map<string, RecordData>; waveforms: Map<string, Float64Array[]> };
 const state = globalThis as typeof globalThis & { archiveReadIndex?: Index };
+let lastStore: ReturnType<typeof recordingStore>;
 const MAX_CACHED_PEAK_BYTES = 256 * 1024 * 1024;
 
 /** A read-only, per-process index. Atomic replacements and external edits invalidate it. */
 export function getArchiveIndex(): Index {
   const file = getDataFilePath();
+  const db = recordingStore();
+  if (db) {
+    const signature = `sqlite:${db.revision()}`;
+    if (state.archiveReadIndex?.path === file && state.archiveReadIndex.signature === signature && lastStore === db) return state.archiveReadIndex;
+    const allMetadata = db.records('index') as RecordData[];
+    const metadata = allMetadata.filter(record => !record.trashedAt);
+    const index: Index = { path: file, signature, metadata, allMetadata, byId: new Map(metadata.map(item => [item.id, item])), waveforms: new Map() };
+    lastStore = db;
+    state.archiveReadIndex = index;
+    return index;
+  }
   let stat: fs.Stats;
   try { stat = fs.statSync(file); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -38,10 +51,19 @@ export function getArchiveIndex(): Index {
   return index;
 }
 
+export function getActiveRecord(id: string): RecordData | undefined {
+  const db = recordingStore();
+  if (!db) return getArchiveIndex().byId.get(id);
+  const record = db.read(id);
+  return record?.trashedAt ? undefined : record;
+}
+
 export function getIndexedWaveform(id: string) {
-  const index = getArchiveIndex();
-  const record = index.byId.get(id);
+  const record = getActiveRecord(id);
   if (!record) return null;
+  const db = recordingStore();
+  if (db) return { waveformPeaks: db.waveform(id), waveformDuration: record.waveformDuration, waveformCacheVersion: record.waveformCacheVersion };
+  const index = getArchiveIndex();
   let peaks = index.waveforms.get(id)?.map(channel => Array.from(channel));
   // Waveforms beyond the memory budget fall back to the authoritative JSON.
   if (!peaks && record.waveformAvailable) {

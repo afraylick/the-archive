@@ -1,11 +1,10 @@
 import { recordingAccess } from '@/lib/recording-access';
-import { getArchiveIndex } from '@/lib/archive-index';
+import { getActiveRecord } from '@/lib/archive-index';
 import { readAudioRange } from '@/lib/audio-range';
 import { getMp3Container, streamMp3Container } from '@/lib/mp3-mp4';
 import { NextRequest, NextResponse } from 'next/server';
 import { runAudioJob, runFfmpeg } from '@/lib/audio-processing';
-import { getSessionUser } from '@/lib/auth';
-import { ensureDir, getAudioContentType, getSafeDownloadName, getTranscodedDir, getUploadPath, isSafeStorageId } from '@/lib/storage';
+import { ensureDir, getAudioContentType, getContentDisposition, getTranscodedDir, getUploadPath, isSafeStorageId } from '@/lib/storage';
 import fs from 'fs';
 import path from 'path';
 import { Readable } from 'stream';
@@ -18,16 +17,6 @@ interface AudioFileRecord {
 
 const AUDIO_CACHE_CONTROL = 'private, no-cache';
 const MOBILE_AUDIO_CACHE_CONTROL = 'private, no-cache';
-
-const getContentDisposition = (downloadName: string | undefined): Record<string, string> => {
-  if (!downloadName) return {};
-
-  const safeName = getSafeDownloadName(downloadName);
-  const fallbackName = safeName.replace(/[^\x20-\x7e]/g, '_');
-  return {
-    'Content-Disposition': `attachment; filename="${fallbackName}"; filename*=UTF-8''${encodeURIComponent(safeName)}`,
-  };
-};
 
 const streamAudioFile = (
   filePath: string,
@@ -119,12 +108,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   const { id } = await params;
 
   try {
-    const user = getSessionUser(req);
-    if (!user) {
-      return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
-    }
-
-    const file = getArchiveIndex().byId.get(id) as AudioFileRecord | undefined;
+    const file = getActiveRecord(id) as AudioFileRecord | undefined;
     if (!file || !isSafeStorageId(file.id)) {
       return NextResponse.json({ error: 'File not found' }, { status: 404 });
     }

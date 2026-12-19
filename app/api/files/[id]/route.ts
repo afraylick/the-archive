@@ -1,11 +1,10 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import { trashRecording, TrashError } from '@/lib/trash';
 import { recordingAccess } from '@/lib/recording-access';
 import { archiveForRecording } from '@/lib/archives';
 import { getCreatedAtWithYear } from '@/lib/recorded-date';
-import { readArchive, writeJsonAtomic } from '@/lib/json-storage';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser, type UserId } from '@/lib/auth';
-import { getDataFilePath } from '@/lib/storage';
 import { isValidWaveformCache, WAVEFORM_PEAK_LENGTH } from '@/lib/waveform';
 
 interface AudioFileRecord {
@@ -61,7 +60,7 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     }
     const accessError = recordingAccess(req, id, body.operation === 'waveform' && body.waveform !== null ? 'read' : 'edit');
     if (accessError) return accessError;
-    const data = readArchive<AudioFileRecord>();
+    const data = readRecords<AudioFileRecord>(body.operation === 'metadata' && body.changes?.defaultVersionId !== undefined ? undefined : id);
     const index = data.findIndex(file => file.id === id);
     if (index < 0) return NextResponse.json({ error: 'File not found' }, { status: 404 });
     const current = data[index];
@@ -115,7 +114,8 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       delete data[index].waveformDuration;
       delete data[index].waveformCacheVersion;
     }
-    writeJsonAtomic(getDataFilePath(), data);
+    if (body.operation === 'metadata' && body.changes?.defaultVersionId !== undefined) saveRecords(data);
+    else saveRecords(data, id, body.operation === 'waveform' && body.waveform === null);
     return NextResponse.json({ changes });
   } catch {
     return NextResponse.json({ error: 'Update failed' }, { status: 500 });

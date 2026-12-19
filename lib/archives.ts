@@ -4,7 +4,7 @@ import { getStorageRoot } from './storage';
 import { writeJsonAtomic } from './json-storage';
 import { getArchiveSettings } from './archive-settings';
 import { getPublicUsers, type ArchiveUser } from './auth';
-import { getArchiveIndex } from './archive-index';
+import { getActiveRecord } from './archive-index';
 import { isArchivePalette, type ArchivePaletteId } from './archive-palettes';
 
 export const DEFAULT_ARCHIVE_ACCOUNT_LIMIT = 10;
@@ -35,7 +35,7 @@ export const canManageArchive = (archive: PersonalArchive, user: Pick<ArchiveUse
 export const canDeleteArchive = (archive: PersonalArchive, user: Pick<ArchiveUser, 'id' | 'role' | 'archiveScopeId'>) => !user.archiveScopeId && (user.role === 'owner' || archive.ownerId === user.id);
 export function recordingArchiveId(record: ArchiveRecording): string {
   if (record.archiveId) return record.archiveId;
-  if (record.projectId) return (getArchiveIndex().byId.get(record.projectId)?.archiveId as string) || 'adam';
+  if (record.projectId) return (getActiveRecord(record.projectId)?.archiveId as string) || 'adam';
   return 'adam';
 }
 export const archiveForRecording = (record: ArchiveRecording, archives = readArchives()) => archives.find(a => a.id === recordingArchiveId(record));

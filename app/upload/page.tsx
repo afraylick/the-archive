@@ -121,22 +121,6 @@ const createTemporaryWaveformPeaks = (audioBuffer: AudioBuffer) => {
   return peaks.map(peak => Math.max(0.04, peak / maxPeak));
 };
 
-interface AudioFile {
-  instrument?: string;
-  vibe?: string;
-  instruments?: string[];
-  vibes?: string[];
-  collections?: string[];
-  finish?: string;
-}
-
-const getTags = (file: AudioFile, pluralKey: 'instruments' | 'vibes', singularKey: 'instrument' | 'vibe') => {
-  const tags = file[pluralKey];
-  if (Array.isArray(tags) && tags.length > 0) return tags.filter(Boolean).map(normalizeTag);
-  const tag = file[singularKey];
-  return tag ? [normalizeTag(tag)] : [];
-};
-
 const getRatingColor = (rating: number) => {
   const colors = {
     1: 'text-yellow-500',
@@ -382,6 +366,7 @@ export default function UploadPage() {
   const [fileEntries, setFileEntries] = useState<FileEntry[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState('');
+  const [targetArchive, setTargetArchive] = useState('');
   const [archiveName, setArchiveName] = useState('the archive');
   const [archivePalette, setArchivePalette] = useState<ArchivePaletteId>('blue');
   const [userName, setUserName] = useState('');
@@ -419,26 +404,35 @@ export default function UploadPage() {
   }, []);
 
   useEffect(() => {
-    fetch('/api/session')
-      .then(res => res.json())
-      .then((data: { user?: { id: string; name: string }; settings?: { archiveName?: string; defaultInstruments?: string[]; defaultVibes?: string[] } }) => {
-        fetch('/api/archives').then(response => response.json()).then(result => {
-          const requested = new URL(archiveUrl('/api/upload'), window.location.origin).searchParams.get('archive');
-          const archive = result.archives?.find((a: { id: string }) => a.id === requested) || result.archives?.find((a: { ownerId: string }) => a.ownerId === data.user?.id);
-          if (archive) { setArchiveName(archive.name); setArchivePalette(archive.palette || 'blue'); }
-        }).catch(() => {});
-        setUserName(data.user?.name || '');
-        setInstrumentOptions(prev => Array.from(new Set([...prev, ...(data.settings?.defaultInstruments || [])])));
-        setVibeOptions(prev => Array.from(new Set([...prev, ...(data.settings?.defaultVibes || [])])));
-      }).catch(() => {});
-
-    fetch(archiveUrl('/api/files?view=metadata'))
-      .then(res => { if (!res.ok) throw new Error('Saved tags unavailable.'); return res.json(); })
-      .then((files: AudioFile[]) => {
-        setInstrumentOptions(prev => Array.from(new Set([...prev, ...files.flatMap(file => getTags(file, 'instruments', 'instrument'))])));
-        setVibeOptions(prev => Array.from(new Set([...prev, ...files.flatMap(file => getTags(file, 'vibes', 'vibe'))])));
-        setCollectionOptions(prev => Array.from(new Set([...prev, ...files.flatMap(file => Array.isArray(file.collections) ? file.collections.filter(Boolean) : [])])).sort((a, b) => a.localeCompare(b)));
-      }).catch(() => setOptionError('Saved tags unavailable. You can add tags below.'));
+    const controller = new AbortController();
+    const { signal } = controller;
+    const requested = new URL(archiveUrl('/api/upload'), window.location.origin).searchParams.get('archive');
+    const read = async (url: string) => {
+      const response = await fetch(url, { signal });
+      if (!response.ok) throw new Error('Archive unavailable');
+      return response.json();
+    };
+    void Promise.all([read('/api/session'), read('/api/archives')]).then(async ([data, result]) => {
+      if (signal.aborted) return;
+      const archive = requested
+        ? result.archives.find((a: { id: string }) => a.id === requested)
+        : result.archives.find((a: { ownerId: string }) => a.ownerId === data.user?.id);
+      if (!archive?.canManage) throw new Error('Choose an archive you manage');
+      // Pin the destination even if another tab switches archives during preparation.
+      setTargetArchive(archive.id);
+      setArchiveName(archive.name);
+      setArchivePalette(archive.palette || 'blue');
+      setUserName(data.user.name);
+      const tags = await read(`/api/files?view=tags&archive=${encodeURIComponent(archive.id)}`).catch(() => null);
+      if (signal.aborted) return;
+      if (!tags) setOptionError('Saved tags unavailable. You can add tags below.');
+      setInstrumentOptions([...new Set<string>([...(data.settings?.defaultInstruments || []), ...(tags?.instruments || [])])]);
+      setVibeOptions([...new Set<string>([...(data.settings?.defaultVibes || []), ...(tags?.vibes || []).map(normalizeTag)])]);
+      setCollectionOptions((tags?.collections || []).sort((a: string, b: string) => a.localeCompare(b)));
+    }).catch(() => {
+      if (!signal.aborted) setUploadError('Upload destination unavailable. Return to an archive you manage and reopen Upload.');
+    });
+    return () => controller.abort();
   }, []);
 
   const createFileEntries = (files: File[]) => files.map(file => {
@@ -633,7 +627,7 @@ export default function UploadPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (fileEntries.length === 0 || uploading) return;
+    if (fileEntries.length === 0 || !targetArchive || uploading) return;
 
     setUploading(true);
     setUploadError('');
@@ -659,7 +653,7 @@ export default function UploadPage() {
     try {
       await new Promise<void>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
-        xhr.open('POST', archiveUrl('/api/upload'));
+        xhr.open('POST', `/api/upload?archive=${encodeURIComponent(targetArchive)}`);
 
         xhr.upload.onprogress = (event) => {
           if (event.lengthComputable && event.total > 0) {
@@ -686,7 +680,7 @@ export default function UploadPage() {
             return;
           }
 
-          let message = 'Upload failed';
+          let message = xhr.status === 413 ? 'Request too large. Try fewer files or use the local HTTPS address for large uploads.' : 'Upload failed';
           try { message = JSON.parse(xhr.responseText).error || message; } catch {}
           reject(new Error(message));
         };
@@ -696,7 +690,7 @@ export default function UploadPage() {
         xhr.send(formData);
       });
 
-      router.replace('/');
+      router.replace(`/?archive=${encodeURIComponent(targetArchive)}`);
       router.refresh();
     } catch (error) {
       setUploadStatus(error instanceof Error ? error.message : 'Error uploading');
@@ -740,7 +734,7 @@ export default function UploadPage() {
       </aside>
       <main className={`${s.main} ${u.main}`}>
         <StorageMeter/>
-        <div className={s.heading}><h1>Upload recordings</h1><div className={u.headingActions}><button type="button" className={s.secondary} disabled={uploading} onClick={openFilePicker}><Icon name="plus" size={15}/> Add files</button><button type="submit" form="upload-form" className={s.primary} disabled={!fileEntries.length || uploading}><UploadIcon/>{uploading ? 'Uploading…' : 'Upload all'}{fileEntries.length > 0 && <span className={u.buttonCount}>{fileEntries.length}</span>}</button></div></div>
+        <div className={s.heading}><h1>Upload recordings</h1><div className={u.headingActions}><button type="button" className={s.secondary} disabled={uploading} onClick={openFilePicker}><Icon name="plus" size={15}/> Add files</button><button type="submit" form="upload-form" className={s.primary} disabled={!fileEntries.length || !targetArchive || uploading}><UploadIcon/>{uploading ? 'Uploading…' : 'Upload all'}{fileEntries.length > 0 && <span className={u.buttonCount}>{fileEntries.length}</span>}</button></div></div>
         {uploadError && <div className={u.error} role="alert"><Icon name="close" size={16}/><span>{uploadError}</span><button type="button" aria-label="Dismiss error" onClick={() => setUploadError('')}><Icon name="close" size={14}/></button></div>}
         <form id="upload-form" onSubmit={handleSubmit}>
           <fieldset className={u.workspace} disabled={uploading}>

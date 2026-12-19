@@ -1,10 +1,8 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import { recordingArchiveId, selectedArchive, canManageArchive } from '@/lib/archives';
-import { writeJsonAtomic } from '@/lib/json-storage';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser, type UserId } from '@/lib/auth';
-import fs from 'fs';
 import path from 'path';
-import { getDataFilePath } from '@/lib/storage';
 
 interface AudioFileRecord {
   id: string;
@@ -14,6 +12,7 @@ interface AudioFileRecord {
   colorTags?: string[];
   ratings?: Partial<Record<UserId, number>>;
   ratingUpdatedAt?: Partial<Record<UserId, string>>;
+  rating?: number;
   myRating?: number;
 }
 
@@ -78,10 +77,7 @@ export async function POST(req: NextRequest) {
     const latestUser = getSessionUser(req);
     const latestArchive = latestUser && selectedArchive(latestUser, archive.id);
     if (!latestUser || !latestArchive || !canManageArchive(latestArchive, latestUser)) return NextResponse.json({ error: 'Archive access changed' }, { status: 403 });
-    const dataFile = getDataFilePath();
-    const data: AudioFileRecord[] = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8'))
-      : [];
+    const data = readRecords<AudioFileRecord>();
 
     const fileIndexesByName = new Map<string, number[]>();
     data.forEach((file, index) => {
@@ -120,7 +116,7 @@ export async function POST(req: NextRequest) {
       const index = matchedIndexes[0];
       const colorTags = normalizeColorTags(entry.colorTags);
       const ratings = data[index].ratings || {};
-      const currentAdamRating = ratings[archive.ownerId] || (archive.ownerId === 'adam' ? data[index].myRating || 0 : 0);
+      const currentAdamRating = ratings[archive.ownerId] || (archive.ownerId === 'adam' ? data[index].myRating ?? data[index].rating ?? 0 : 0);
       const nextAdamRating = currentAdamRating > 0
         ? currentAdamRating
         : deriveRatingFromColorTags(colorTags, 0);
@@ -138,13 +134,13 @@ export async function POST(req: NextRequest) {
               [archive.ownerId]: new Date().toISOString(),
             }
           : data[index].ratingUpdatedAt,
-        myRating: archive.ownerId === 'adam' ? nextAdamRating : data[index].myRating || 0,
+        myRating: archive.ownerId === 'adam' ? nextAdamRating : data[index].myRating ?? data[index].rating ?? 0,
       };
       matched += 1;
       updated += 1;
     }
 
-    writeJsonAtomic(dataFile, data);
+    saveRecords(data);
 
     return NextResponse.json({
       message: 'Finder tags imported',

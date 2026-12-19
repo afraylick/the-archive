@@ -1,14 +1,13 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import { canEditRecording, archiveForRecording } from '@/lib/archives';
 import { recordingAccess } from '@/lib/recording-access';
 import { privateRatingAccess } from '@/lib/collections';
-import { writeJsonAtomic } from '@/lib/json-storage';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser, getUserById, type UserId } from '@/lib/auth';
-import fs from 'fs';
-import { getDataFilePath } from '@/lib/storage';
 
 interface AudioFileRecord {
   id: string;
+  rating?: number;
   myRating?: number;
   userRating?: number;
   ratings?: Partial<Record<UserId, number>>;
@@ -27,13 +26,14 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     }
 
     const { rating, userId } = await req.json() as { rating?: number; userId?: UserId };
-    const normalizedRating = Number.isFinite(rating) ? Math.max(0, Math.min(5, Math.round(rating || 0))) : 0;
+    if (typeof rating !== 'number' || !Number.isInteger(rating) || rating < 0 || rating > 5) {
+      return NextResponse.json({ error: 'Expected a rating from 0 to 5' }, { status: 400 });
+    }
+    // Membership or collection access may have changed while reading the body.
+    const denied = recordingAccess(req, id, 'read');
+    if (denied) return denied;
 
-
-    const dataFile = getDataFilePath();
-    const data: AudioFileRecord[] = fs.existsSync(dataFile)
-      ? JSON.parse(fs.readFileSync(dataFile, 'utf8'))
-      : [];
+    const data = readRecords<AudioFileRecord>(id);
     const index = data.findIndex(file => file.id === id);
 
     if (index === -1) {
@@ -44,14 +44,14 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
     const ratingUserId = ownerId === 'adam' && canEditRecording(updatedFile, user) && user.isAdmin && userId && getUserById(userId) ? userId : user.id;
     updatedFile.ratings = updatedFile.ratings || {};
     updatedFile.ratingUpdatedAt = updatedFile.ratingUpdatedAt || {};
-    updatedFile.ratings.adam = updatedFile.ratings.adam || updatedFile.myRating || 0;
-    updatedFile.ratings[ratingUserId] = normalizedRating;
+    updatedFile.ratings.adam = updatedFile.ratings.adam || (updatedFile.myRating ?? updatedFile.rating ?? 0);
+    updatedFile.ratings[ratingUserId] = rating;
     updatedFile.ratingUpdatedAt[ratingUserId] = new Date().toISOString();
     updatedFile.myRating = updatedFile.ratings.adam || 0;
-    updatedFile.userRating = ratingUserId === 'adam' ? 0 : normalizedRating;
+    updatedFile.userRating = ratingUserId === 'adam' ? 0 : rating;
     data[index] = updatedFile;
 
-    writeJsonAtomic(dataFile, data);
+    saveRecords(data, id);
 
     const showAllRatings = canEditRecording(updatedFile, user) || privateRatingAccess(req.nextUrl.searchParams.get('collection'), user, id);
     return NextResponse.json({

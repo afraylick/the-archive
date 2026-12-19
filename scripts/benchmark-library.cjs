@@ -29,10 +29,13 @@ const timed = async fn => { const start = performance.now(); const result = awai
       const full = await timed(async () => (await GET(new NextRequest('http://test/api/files'))).text());
       const cold = await timed(async () => (await GET(new NextRequest('http://test/api/files?view=metadata'))).text());
       const warm = await timed(async () => (await GET(new NextRequest('http://test/api/files?view=metadata'))).text());
+      const player = await timed(async () => (await GET(new NextRequest('http://test/api/files?view=player&scope=accessible&id=0.wav'))).text());
+      const tags = await timed(async () => (await GET(new NextRequest('http://test/api/files?view=tags'))).text());
+      if (JSON.parse(player.result).file.id !== '0.wav' || !Array.isArray(JSON.parse(tags.result).instruments)) throw new Error('Invalid compact response');
       const index = await timed(() => { for (let i = 0; i < 1000; i++) getArchiveIndex().byId.get('0.wav'); });
       const waveform = await timed(() => getIndexedWaveform('0.wav'));
       global.gc?.();
-      console.log(JSON.stringify({ count, fullBytes: Buffer.byteLength(full.result), metadataBytes: Buffer.byteLength(warm.result), fullMs: full.ms, coldMetadataMs: cold.ms, warmMetadataMs: warm.ms, thousandIndexedLookupsMs: index.ms, waveformMs: waveform.ms, rssMiB: +(process.memoryUsage().rss / 1048576).toFixed(1), heapMiB: +(process.memoryUsage().heapUsed / 1048576).toFixed(1) }));
+      console.log(JSON.stringify({ count, playerBytes: Buffer.byteLength(player.result), tagsBytes: Buffer.byteLength(tags.result), playerMs: player.ms, tagsMs: tags.ms, fullBytes: Buffer.byteLength(full.result), metadataBytes: Buffer.byteLength(warm.result), fullMs: full.ms, coldMetadataMs: cold.ms, warmMetadataMs: warm.ms, thousandIndexedLookupsMs: index.ms, waveformMs: waveform.ms, rssMiB: +(process.memoryUsage().rss / 1048576).toFixed(1), heapMiB: +(process.memoryUsage().heapUsed / 1048576).toFixed(1) }));
     }
   } finally { fs.rmSync(scratch, { recursive: true, force: true }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,8 +1,8 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
+import { getArchiveIndex } from '@/lib/archive-index';
 import { canReadRecording } from '@/lib/archives';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
-import { readArchive, writeJsonAtomic } from '@/lib/json-storage';
-import { getDataFilePath } from '@/lib/storage';
 import { collectionArchiveId, readCollections, writeCollections, collectionForUser, canAccessCollection, canEditCollection, cleanCollectionName, validateMemberIds, collectionTrackIds, collectionKeys } from '@/lib/collections';
 
 type Context = { params: Promise<{ id: string }> };
@@ -23,7 +23,11 @@ export async function PATCH(req: NextRequest, context: Context) {
   const { id } = await context.params;
   try {
     const body = await req.json();
-    const records = readArchive<Recording>();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return NextResponse.json({ error: 'Invalid update' }, { status: 400 });
+    // Only membership changes write recordings. Ordering and settings use
+    // read-only indexed metadata, which deliberately excludes waveform peaks.
+    const membership = 'addSongId' in body || 'removeSongId' in body;
+    const records = membership ? readRecords<Recording>() : getArchiveIndex().metadata as Recording[];
     const collections = readCollections(records);
     const collection = collections.find(item => item.id === id && canAccessCollection(item, user));
     if (!collection) return NextResponse.json({ error: 'Collection not found or unavailable' }, { status: 404 });
@@ -72,7 +76,7 @@ export async function PATCH(req: NextRequest, context: Context) {
       collection.trackOrder = order;
     } else throw new Error('Choose a collection update');
     // All validation finishes before either store is changed.
-    if ('addSongId' in body || 'removeSongId' in body) writeJsonAtomic(getDataFilePath(), records);
+    if (membership) saveRecords(records);
     writeCollections(collections);
     const changedRecording = records.find(record => record.id === (body.addSongId || body.removeSongId));
     const recording = changedRecording ? {
@@ -89,7 +93,7 @@ export async function DELETE(req: NextRequest, context: Context) {
   const user = getSessionUser(req);
   if (!user) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   const { id } = await context.params;
-  const records = readArchive<Recording>();
+  const records = readRecords<Recording>();
   const collections = readCollections(records);
   const collection = collections.find(item => item.id === id && canAccessCollection(item, user));
   if (!collection) return NextResponse.json({ error: 'Collection not found or unavailable' }, { status: 404 });
@@ -101,7 +105,7 @@ export async function DELETE(req: NextRequest, context: Context) {
       filesUpdated++;
     }
   }
-  if (filesUpdated) writeJsonAtomic(getDataFilePath(), records);
+  if (filesUpdated) saveRecords(records);
   writeCollections(collections.filter(item => item.id !== id));
   return NextResponse.json({ filesUpdated });
 }

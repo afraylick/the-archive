@@ -182,7 +182,7 @@ const { proxy } = load('proxy.ts');
 const patch = (body, userId) => deleteRoute.PATCH(request('/api/files/fixture.wav', 'PATCH', body, userId), context);
 const stemForm = () => {
   const body = new FormData();
-  body.append('file', new File(['new zip'], 'new.zip', { type: 'application/zip' }));
+  body.append('file', new File(['PK\x03\x04new zip'], 'new.zip', { type: 'application/zip' }));
   return body;
 };
 const setupStem = async () => {
@@ -302,7 +302,7 @@ test('targeted edits and attachment lifecycle', async t => {
     t.mock.method(fs, 'rmSync', (target, options) => {
       if (target === storage.getStemPath('old.zip')) {
         assert.notEqual(read()[0].stems.id, 'old.zip');
-        assert.equal(fs.readFileSync(storage.getStemPath(read()[0].stems.id), 'utf8'), 'new zip');
+        assert.equal(fs.readFileSync(storage.getStemPath(read()[0].stems.id), 'utf8'), 'PK\x03\x04new zip');
       }
       return original(target, options);
     });
@@ -600,4 +600,93 @@ test('targeted playlist membership preserves other collections and works across 
   assert.equal(playlist[0].id, 'variation.wav');
   assert.deepEqual(playlist[0].collections, ['Renamed playlist']);
   assert.deepEqual(playlist[0].uploads, [], 'a shared version does not expose its unshared parent');
+});
+
+test('member ratings preserve a legacy owner score and malformed updates never erase scores', async () => {
+  await setup();
+  const member = await auth.createUser('Member', 'member-password');
+  grantLegacy(member.id);
+  save([{ id: fixture.id, rating: 5, notes: 'keep' }]);
+  const put = body => load('app/api/files/[id]/rating/route.ts').PUT(request('/api/files/fixture.wav/rating', 'PUT', body, member.id), context);
+  assert.equal((await put({ rating: 3 })).status, 200);
+  const before = read();
+  assert.deepEqual(before[0].ratings, { adam: 5, [member.id]: 3 });
+  for (const rating of [undefined, '4', null, -1, 6, 2.5]) {
+    assert.equal((await put({ rating })).status, 400);
+  }
+  assert.deepEqual(read(), before);
+});
+
+test('compact player and upload choices enforce access and hide unrelated metadata', async () => {
+  await setup();
+  const member = await auth.createUser('Outside', 'outside-password');
+  save([{ ...fixture, instrument: 'electric guitar', vibes: ['Live'], rating: 3 },
+    { id: 'other.wav', name: 'Other', notes: 'private note', instruments: ['Drums'] },
+    { id: 'deleted.wav', trashedAt: '2026', instruments: ['Deleted'] }]);
+  const get = (view, user) => libraryRoute.GET(request('/api/files?scope=accessible&view=' + view, 'GET', undefined, user));
+  const tags = await (await get('tags')).json();
+  assert.deepEqual(tags, { instruments: ['E. Guitar', 'Drums'], vibes: ['Live'], collections: [] });
+  const player = await (await get('player&id=fixture.wav')).json();
+  assert.equal(player.file.id, fixture.id);
+  assert.ok(!JSON.stringify(player).includes('private note'));
+  assert.equal((await get('player&id=deleted.wav')).status, 404);
+  assert.equal((await get('player&id=fixture.wav', member.id)).status, 404);
+  assert.deepEqual((await (await get('tags', member.id)).json()).instruments, []);
+});
+
+test('comment writes leave other legacy recordings intact and invalid likes cannot clear history', async () => {
+  await setup();
+  const original = { id: 'legacy.wav', rating: 4, comments: [{ text: 'Keep this note' }] };
+  save([{ ...fixture, likedBy: ['adam'] }, original]);
+  await addComment();
+  assert.deepEqual(read()[1], original);
+  const before = read();
+  const invalid = await load('app/api/files/[id]/like/route.ts').PUT(request('/api/files/fixture.wav/like', 'PUT', {}), context);
+  assert.equal(invalid.status, 400);
+  const long = await commentsRoute.POST(request('/api/files/fixture.wav/comments', 'POST', { text: 'x'.repeat(4001) }), context);
+  assert.equal(long.status, 400);
+  assert.deepEqual(read(), before);
+});
+
+test('main uploader rejects unsupported and mismatched files before processing or committing', async () => {
+  await setup();
+  const before = read();
+  for (const name of ['bad.txt', 'bad.wav', 'bad.mp3']) {
+    const body = new FormData();
+    body.append('files', new File(['no audio here'], name, { type: 'application/octet-stream' }));
+    assert.equal((await uploadRoute.POST(request('/api/upload', 'POST', body))).status, 415);
+  }
+  const body = new FormData();
+  body.append('file', new File(['no zip here'], 'invalid.zip'));
+  assert.equal((await stemsRoute.POST(request('/stems', 'POST', body), context)).status, 415);
+  assert.deepEqual(read(), before);
+  assert.deepEqual(fs.readdirSync(storage.getUploadsDir()), [fixture.id]);
+});
+
+test('SQLite routes keep waveform samples separate from edits and invalidate stale metadata', async () => {
+  await setup();
+  const { createDatabase } = load('lib/archive-db.mjs');
+  fs.unlinkSync(storage.getDataFilePath());
+  createDatabase(storage.getStorageRoot(), [
+    { ...fixture, ...generated, waveformCacheVersion: 6 },
+    { ...fixture, id: 'hidden.wav', trashedAt: '2026-01-01', ...generated },
+  ]);
+  const metadata = async () => (await libraryRoute.GET(request('/api/files?view=metadata'))).json();
+  const before = await metadata();
+  assert.equal(before.length, 1);
+  assert.equal(before[0].waveformAvailable, true);
+  assert.equal(before[0].waveformPeaks, undefined);
+  assert.equal(load('lib/archive-index.ts').getIndexedWaveform('hidden.wav'), null);
+  await addComment();
+  const rated = await ratingsRoute.PUT(request('/api/files/fixture.wav/rating', 'PUT', { rating: 5 }), context);
+  assert.equal(rated.status, 200);
+  assert.equal((await metadata())[0].ratings.adam, 5);
+  const peaks = await (await waveformRoute.GET(request('/waveform'), context)).json();
+  assert.deepEqual(peaks.waveformPeaks, generated.waveformPeaks);
+  const full = await (await libraryRoute.GET(request('/api/files'))).json();
+  assert.deepEqual(full[0].waveformPeaks, generated.waveformPeaks);
+  assert.equal(full[0].comments.length, 1);
+  assert.equal((await patch({ operation: 'waveform', waveform: null })).status, 200);
+  assert.equal((await metadata())[0].waveformAvailable, false);
+  assert.equal(fs.existsSync(storage.getDataFilePath()), false);
 });

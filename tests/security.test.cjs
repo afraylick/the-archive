@@ -350,3 +350,43 @@ test('last successful login history', async t => {
     assert.equal(records.filter(user => user.id === member.id).length, 1);
   });
 });
+
+test('IP and DNS redirects stay local and browser writes require the correct origin', async () => {
+  fresh();
+  process.env.ARCHIVE_ALLOWED_HOSTS = 'archive.cineaf.com,192.168.3.30';
+  try {
+    for (const host of ['archive.cineaf.com', '192.168.3.30']) {
+      const page = proxy(new NextRequest('http://127.0.0.1:3000/manage?section=archive', { headers: { host } }));
+      assert.equal(page.headers.get('location'), 'https://' + host + '/login?next=%2Fmanage%3Fsection%3Darchive');
+      for (const origin of ['https://' + host, 'http://' + host, 'https://other.cineaf.com', 'null']) {
+        const headers = { host, origin };
+        const write = new NextRequest('http://127.0.0.1:3000/api/session', { method: 'POST', headers });
+        assert.equal(proxy(write).status, origin === 'https://' + host ? 200 : 403);
+        assert.equal(load('lib/request-policy.ts').allowsRequest(write), origin === 'https://' + host);
+      }
+    }
+    assert.equal(proxy(req({ host: 'unknown.test' })).status, 403);
+  } finally { delete process.env.ARCHIVE_ALLOWED_HOSTS; }
+});
+test('anonymous session hides members and unreadable settings remain intact', async () => {
+  fresh();
+  assert.deepEqual((await (await session.GET(req())).json()).users, []);
+  fs.writeFileSync(file('archive-settings.json'), '{');
+  await assert.rejects(session.GET(req()), /unreadable/);
+  assert.equal(fs.readFileSync(file('archive-settings.json'), 'utf8'), '{');
+});
+
+test('a separate storage root never inherits checkout passwords without explicit configuration', async () => {
+  fresh();
+  const legacy = path.join(scratch, 'data');
+  fs.mkdirSync(legacy, { recursive: true });
+  json.writeJsonAtomic(path.join(legacy, 'users.json'), { adam: await auth.hashPasscode('checkout-password') });
+  try {
+    assert.equal(await auth.verifyPasscode('adam', 'checkout-password'), false);
+    process.env.ARCHIVE_LEGACY_AUTH_DIR = legacy;
+    assert.equal(await auth.verifyPasscode('adam', 'checkout-password'), true);
+  } finally {
+    delete process.env.ARCHIVE_LEGACY_AUTH_DIR;
+    fs.unlinkSync(path.join(legacy, 'users.json'));
+  }
+});

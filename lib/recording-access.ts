@@ -1,6 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { getSessionUser, type ArchiveUser } from './auth';
-import { getArchiveIndex } from './archive-index';
+import { getActiveRecord } from './archive-index';
 import { canReadRecording, canEditRecording } from './archives';
 import { readCollections, canAccessCollection, collectionTrackIds } from './collections';
 export function canReadInCollection(id: string, collectionId: string | null, user: ArchiveUser) {
@@ -13,7 +13,7 @@ export function recordingAccess(req: NextRequest, id: string, mode: 'read' | 'ed
   const user = getSessionUser(req);
   if (!user) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   try {
-    const record = getArchiveIndex().byId.get(id);
+    const record = getActiveRecord(id);
     if (!record) return NextResponse.json({ error: 'Recording not found' }, { status: 404 });
     const allowed = mode === 'edit' ? canEditRecording(record, user) : canReadRecording(record, user) || (mode === 'read' && canReadInCollection(id, req.nextUrl.searchParams.get('collection'), user));
     return allowed ? null : NextResponse.json({ error: 'Recording not available' }, { status: 403 });

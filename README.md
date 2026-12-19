@@ -4,6 +4,8 @@ The Archive is a self-hosted, private audio library for collecting, organizing, 
 
 It combines browser-based batch uploads, waveform playback, metadata and collection management, ratings, likes, time-coded comments, alternate song versions, downloadable stems, user administration, and optional macOS Finder-tag import tools. Audio and metadata stay on storage controlled by the operator; the application does not require an external database or third-party account service.
 
+For existing installations, follow the [verified backup, LAN HTTPS and Cloudflare Tunnel deployment guide](docs/redeployment.md) before upgrading. A separate legacy credential directory now requires explicit configuration.
+
 ## Contents
 
 - [Feature overview](#feature-overview)
@@ -88,7 +90,7 @@ Collections may combine songs from different archives. Their add-song picker sea
 
 New collections default to private; explicitly public collections are available to every signed-in account on the site. Removing archive access blocks browsing and future direct audio requests, but independent collection grants remain until the recordings or recipient are removed from those collections. Already downloaded audio cannot be recalled. Audio responses revalidate authorization rather than trusting a long browser cache lifetime.
 
-`archives.json` stores archive administration and membership beside `data.json`, `collections.json`, account credentials, and `inbox.json`. The site does not create or maintain backups. Existing recording IDs and URLs remain unchanged; new uploads carry an `archiveId`. `retired-user-ids.json` permanently reserves deleted account IDs, preventing replacement accounts from inheriting archive access, collection invitations, or uploads. It remains part of the persistent account data. `retired-archive-ids.json` prevents replacement archives from reusing deleted IDs; `archive-deletions/` holds cleanup manifests only while deletion is unfinished.
+`archives.json` stores archive administration and membership beside the recording store, `collections.json`, account credentials, and `inbox.json`. The site does not create or maintain backups. Existing recording IDs and URLs remain unchanged; new uploads carry an `archiveId`. `retired-user-ids.json` permanently reserves deleted account IDs, preventing replacement accounts from inheriting archive access, collection invitations, or uploads. It remains part of the persistent account data. `retired-archive-ids.json` prevents replacement archives from reusing deleted IDs; `archive-deletions/` holds cleanup manifests only while deletion is unfinished.
 
 Before this collaborative change, the local project was saved at Git tag `checkpoint/pre-collaborative-2026-10-16` (commit `c0951d8`). `.checkpoints/pre-collaborative-2026-10-16/` contains a verified repository bundle, the untracked context file, a verified local data/audio copy, and `RESTORE.txt`. Checkpoints are ignored by Git and excluded from deployment traces. This is a local rollback copy; remote production data requires its own backup.
 
@@ -195,7 +197,7 @@ These roles govern site accounts; archive administration is separate. Only Owner
 - Enough free disk space for original audio, stems, waveform metadata, and mobile transcodes.
 - HTTPS when the archive is reachable over a network you do not fully trust.
 - `ffmpeg` strongly recommended and available on `PATH`, or configured through `ARCHIVE_FFMPEG_PATH`.
-- Outbound access during installation and production builds for npm packages and the configured Geist web fonts.
+- Outbound access during installation for npm packages. The build uses system fonts.
 
 `ffmpeg` is used for waveform generation across all supported formats and for mobile-friendly WAV transcoding. Without it, the server can generate waveforms only for supported PCM or float WAV files; a compatible browser may still generate and save a waveform after loading a recording.
 
@@ -239,7 +241,7 @@ These steps describe the application setup itself and are independent of any par
    npm run start
    ```
 
-7. Open the application and sign in with the password you configured for `adam`. The first successful login saves a salted password hash.
+7. Configure HTTPS and the public hosts as described in the [proxy guide](docs/redeployment.md). Open the HTTPS application and sign in with the password you configured for `adam`. The first successful login saves a salted password hash.
 
 8. Remove `ARCHIVE_ACCOUNT_CODES` from the runtime environment and restart after the first successful login. Manage subsequent passwords in **Users**. Passwords created or changed in production must contain at least eight characters.
 
@@ -262,7 +264,7 @@ Collections are playlists with their own pages at `/collections/[id]`. Open the 
 
 The creator can rename a collection, make it private, and invite or remove existing archive members through **Sharing & settings**. Only the creator and invited members can add, remove, or reorder songs. Anyone with access can rate songs and join the collection conversation above the playlist. Private collection members can see everyone's song ratings within that collection; ordinary library and public collection rating visibility stays the same. Private collections and their conversations are hidden from uninvited accounts, including administrators.
 
-Existing collection tags appear as public playlists owned by the original Archive Admin. Their recording memberships and stable page URLs survive renaming. Collection metadata, sharing, playlist order, and chat are stored in `collections.json` beside `data.json`; include both in archive backups. Removing a song from a collection never deletes its audio or library entry.
+Existing collection tags appear as public playlists owned by the original Archive Admin. Their recording memberships and stable page URLs survive renaming. Collection metadata, sharing, playlist order, and chat are stored in `collections.json` beside the recording store. Include the entire directory in archive backups. Removing a song from a collection never deletes its audio or library entry.
 
 ## Configuration
 
@@ -271,7 +273,10 @@ Existing collection tags appear as public playlists owned by the original Archiv
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `ARCHIVE_AUTH_SECRET` | Production | Signs sessions and verifies legacy password hashes. Use a long random value and preserve it with deployment secrets. |
+| `ARCHIVE_STORAGE_FORMAT` | After conversion | Set to `sqlite` to require the database. Leave unset for legacy JSON or a clean installation. |
 | `ARCHIVE_STORAGE_DIR` | Strongly recommended | Absolute path to the persistent archive directory. Defaults to `./data` for local development. |
+| `ARCHIVE_ALLOWED_HOSTS` | Behind a proxy | Comma-separated exact external hosts for HTTPS redirects and host validation. |
+| `ARCHIVE_LEGACY_AUTH_DIR` | Split legacy installs only | Absolute production directory containing older users.json or accounts.json outside primary storage. |
 | `ARCHIVE_FFMPEG_PATH` | Optional | Absolute path or command name for `ffmpeg` when it is not available as `ffmpeg` on `PATH`. |
 | `ARCHIVE_TRUSTED_IP_HEADER` | Optional | A proxy-overwritten single IP header: `x-real-ip`, `cf-connecting-ip`, or `x-forwarded-for`. Requires blocked direct origin access. Unset uses one shared login throttle bucket. |
 | `ARCHIVE_ACCOUNT_CODES` | Initial setup if no stored credentials | JSON object mapping internal user IDs to initial passwords for accounts that do not yet have a stored password hash. Prefer managing passwords in the Users page after setup. |
@@ -304,15 +309,15 @@ Clean-installation example:
 - `defaultInstruments` and `defaultVibes` seed tag choices; tags already used by recordings are also discovered automatically.
 - `legacyDefaults` is an installation-compatibility marker. Leave it `false` for a new archive.
 
-If `archive-settings.json` does not exist, the presence of `data.json` marks the installation as legacy so older archives retain their users, tags, title, and initial Finish filter behavior. Therefore, use an empty storage directory when creating a genuinely new archive.
+If `archive-settings.json` does not exist, the presence of the SQLite store or `data.json` marks the installation as legacy so older archives retain their users, tags, title, and initial Finish filter behavior. Therefore, use an empty storage directory when creating a genuinely new archive.
 
 ## Persistent storage
 
-The application uses JSON metadata plus ordinary files rather than an external database. The important contents of `ARCHIVE_STORAGE_DIR` are:
+For an existing archive, follow [the Debian deployment and rollback guide](docs/redeployment.md). Node 24 includes SQLite. Offline conversion copies the archive to a new directory and verifies it before cutover. A clean installation starts in JSON mode. Storage is never silently converted. Keep all of `ARCHIVE_STORAGE_DIR` together.
 
 | Path | Contents |
 | --- | --- |
-| `data.json` | Song projects, variations, metadata, waveform peaks, ratings, likes, comments, collection membership keys, and stems references |
+| `recordings.sqlite` + `storage-format.json` or legacy `data.json` | Song projects, variations, metadata, waveform peaks, ratings, likes, comments, collection membership keys, and stems references |
 | `collections.json` | Collection names, owners, privacy, invited members, playlist order, and collection chat |
 | `archive-settings.json` | Installation title, defaults, and compatibility mode |
 | `accounts.json` | Created users, display-name overrides, roles, and last successful login timestamps |
@@ -414,7 +419,7 @@ From **Manage**, the Archive Admin can attach one ZIP file to an original or var
 
 ### Waveforms
 
-Waveforms are cached in `data.json` rather than stored as image files. They are normally generated during upload. The Archive Admin can regenerate or remove an individual cache, rebuild every waveform, or cull all cached waveforms from **Manage**.
+SQLite keeps waveform samples in a separate table. Legacy archives cache them in `data.json`. They are normally generated during upload. The Archive Admin can regenerate or remove an individual cache, rebuild every waveform, or cull all cached waveforms from **Manage**.
 
 Stage 4 uses waveform cache version 6. Earlier caches are ignored because mobile placeholder peaks may have been saved as audio. After deploying, reload open pages and use **Manage → Regenerate All Waveforms**. Keep that page open until it reports completion; failed items retain their previous saved data and can be retried individually. Regeneration updates only waveform peaks, duration, and cache version; it preserves recordings, metadata, ratings, likes, and comments. Do not cull caches first. Desktop playback can regenerate missing caches from decoded audio; mobile playback can stream while awaiting an Admin regeneration and must never save its display placeholder as audio.
 
@@ -601,7 +606,7 @@ are not application caches or deployment assets.
 
 - The application is built with Next.js 16, React 19, TypeScript, Tailwind CSS 4, and WaveSurfer.js.
 - It expects a Node.js server runtime with a writable local filesystem. It is not designed for a static export.
-- Metadata is stored in one JSON file. Writes use synchronous read/modify/write operations with atomic file replacement; uploads and waveform generation re-read the latest metadata before committing. Library reads do not rewrite the archive or delete metadata for missing audio.
+- SQLite uses one row per recording and transactional writes. Single-record edits preserve waveform samples unless explicitly changed. The legacy JSON path uses atomic replacement. Keep one writer because other archive files have independent updates. Library reads do not rewrite the archive or delete metadata for missing audio.
 - Recording edits update only explicitly submitted fields. Older open pages using the retired whole-record save must be reloaded after updating the application.
 - Attachment replacement and deletion commit metadata before cleaning up old files; cleanup failures are logged and may leave unreferenced files on disk.
 - Run one application process against a storage directory. Multiple replicas or concurrent writers can overwrite one another because there is no database transaction or distributed lock layer.
@@ -624,4 +629,4 @@ Use Node 24 LTS, `npm ci`, and `npm run build`. The build uses Webpack because t
 
 Keep `ARCHIVE_STORAGE_DIR` and `ARCHIVE_AUTH_SECRET` in runtime configuration. Storage remains external and writable; excluding it from deployment traces does not delete it or change its runtime path. If building with a custom storage location, supply the same `ARCHIVE_STORAGE_DIR` to the build/check so that location is explicitly excluded and checked. Deploy code/build output with your existing persistent storage mounted separately. Do not package `.next/cache`, `.next/dev`, repository `data/`, `.env*`, or whole working-directory snapshots. Rebuild older artifacts before packaging; previous traces may include private archive paths.
 
-Next.js and `eslint-config-next` are aligned at 16.4.0. Unused Multer packages and the old PostCSS override were removed; the lockfile now resolves patched compatible PostCSS versions without overrides. See `SECURITY.md` for the dated dependency audit and remaining development-tool advisory.
+Next.js and `eslint-config-next` are aligned at 16.5.3. Unused Multer packages and the old PostCSS override were removed; the lockfile now resolves patched compatible PostCSS versions without overrides. See `SECURITY.md` for the dated dependency audits.

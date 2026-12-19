@@ -1,6 +1,6 @@
 import { recordingAccess } from '@/lib/recording-access';
 import { canReadRecording } from '@/lib/archives';
-import { getArchiveIndex } from '@/lib/archive-index';
+import { getActiveRecord } from '@/lib/archive-index';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { updateRecordingCollections } from '@/lib/collections';
@@ -12,7 +12,7 @@ export async function PUT(req: NextRequest, { params }: { params: Promise<{ id: 
   if (!user) return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   const { id } = await params;
   try {
-    const record = getArchiveIndex().byId.get(id);
+    const record = getActiveRecord(id);
     if (!record || !canReadRecording(record, user)) return NextResponse.json({ error: 'Archive access is required to share this song' }, { status: 403 });
     const body = await req.json();
     const collections = updateRecordingCollections(id, body.collections, user);

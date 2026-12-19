@@ -1,10 +1,8 @@
+import { readRecords, saveRecords } from '@/lib/recordings';
 import { recordingAccess } from '@/lib/recording-access';
 import { getLegacyCommentId } from '@/lib/comment-id';
-import { writeJsonAtomic } from '@/lib/json-storage';
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
-import fs from 'fs';
-import { getDataFilePath } from '@/lib/storage';
 
 interface AudioComment {
   id: string;
@@ -24,10 +22,9 @@ interface AudioFileRecord {
 const MAX_COMMENT_LENGTH = 4000;
 const MAX_COMMENTS_PER_FILE = 1000;
 
-const readData = (dataFile: string): AudioFileRecord[] => {
-  const records: AudioFileRecord[] = fs.existsSync(dataFile)
-    ? JSON.parse(fs.readFileSync(dataFile, 'utf8')) : [];
-  return records.map(file => ({
+const readData = (id: string): AudioFileRecord[] => {
+  const records = readRecords<AudioFileRecord>(id);
+  return records.map(file => file.id !== id ? file : ({
     ...file,
     notes: file.notes ?? (Array.isArray(file.comments) ? file.comments : [])
       .filter(comment => !comment.userId).map(comment => comment.text).join('\n'),
@@ -52,13 +49,17 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     const { text, timestamp } = await req.json() as { text?: string; timestamp?: number };
-    const cleanText = text?.trim().slice(0, MAX_COMMENT_LENGTH);
+    if (typeof text !== 'string' || text.trim().length > MAX_COMMENT_LENGTH) {
+      return NextResponse.json({ error: 'Use up to 4,000 characters' }, { status: 400 });
+    }
+    const cleanText = text.trim();
     if (!cleanText) {
       return NextResponse.json({ error: 'Comment text is required' }, { status: 400 });
     }
 
-    const dataFile = getDataFilePath();
-    const data = readData(dataFile);
+    const denied = recordingAccess(req, id, 'read');
+    if (denied) return denied;
+    const data = readData(id);
     const index = data.findIndex(file => file.id === id);
     if (index === -1) {
       return NextResponse.json({ error: 'File not found' }, { status: 404 });
@@ -79,7 +80,7 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     };
 
     data[index] = { ...data[index], comments: [...comments, nextComment] };
-    writeJsonAtomic(dataFile, data);
+    saveRecords(data, id);
 
     return NextResponse.json({ comments: data[index].comments });
   } catch {
@@ -103,8 +104,9 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       return NextResponse.json({ error: 'Comment id is required' }, { status: 400 });
     }
 
-    const dataFile = getDataFilePath();
-    const data = readData(dataFile);
+    const denied = recordingAccess(req, id, 'read');
+    if (denied) return denied;
+    const data = readData(id);
     const index = data.findIndex(file => file.id === id);
     if (index === -1) {
       return NextResponse.json({ error: 'File not found' }, { status: 404 });
@@ -119,7 +121,7 @@ export async function DELETE(req: NextRequest, { params }: { params: Promise<{ i
       ...data[index],
       comments: comments.filter(existingComment => existingComment.id !== commentId),
     };
-    writeJsonAtomic(dataFile, data);
+    saveRecords(data, id);
 
     return NextResponse.json({ comments: data[index].comments });
   } catch {
