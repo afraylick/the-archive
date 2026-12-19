@@ -122,3 +122,16 @@ From /opt/songie/current run `./update.sh` as the deployment user. From a root c
 The script fetches main, builds in a fresh directory, runs the production dependency check, tests, lint, build guard and disposable smoke test. The old site stays online during this phase. It stops the service to make and verify a full backup, atomically switches the release symlink, starts the service and checks the local API. Budget downtime for two full hash passes and a copy. Use a persistent terminal such as tmux. Inspect the backup log with `journalctl -u songie-backup.service`. No backups or releases are automatically deleted. Monitor disk space and retain off-host backups.
 
 If a normal cutover fails, the script attempts to reactivate the old code without replacing any data. An abrupt VM shutdown or hard kill can interrupt recovery. Confirm the current symlink and service state after reboot. This routine is for compatible code updates only. Review changes to storage formats, systemd, environment variables, Caddy or Cloudflare separately. Check the public hostname and login after updating.
+
+### Update logs and planned stops
+
+Each invocation from the active release creates a private, timestamped file under `/opt/songie/logs/updates`. The last run to acquire the update lock is available at `latest.log`, including checks and already-current runs. The script keeps at least 30 days of logs and removes older updater logs on subsequent runs. Read the logs as root or the deployment account.
+
+```sh
+tail -n 100 /opt/songie/logs/updates/latest.log
+journalctl -u songie -u songie-backup --since today
+```
+
+The log captures terminal output, UTC stage timestamps, exit status on failure, elapsed time and rollback results. Service and backup output stays in the system journal. For a failed cutover the log includes a journal command scoped to that run. Review logs for private details before sharing them. An abrupt power loss or forced kill may leave a partial file.
+
+Next.js exits with code 143 after handling SIGTERM. The service unit accepts this as a clean stop and forces a restart for an unexpected 143 outside a systemd stop job. On existing installations, apply the two exit status settings from the unit and run `systemctl daemon-reload`. An app update alone does not replace the installed systemd unit.

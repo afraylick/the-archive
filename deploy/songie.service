@@ -12,6 +12,10 @@ EnvironmentFile=/etc/songie/archive.env
 Environment=NODE_ENV=production
 ExecStartPre=/usr/bin/node scripts/check-existing.mjs
 ExecStart=/usr/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
+# Next exits with 128 + SIGTERM after cleanup. A systemctl stop suppresses
+# restarts, but an unexpected exit with the same code should still recover.
+SuccessExitStatus=143
+RestartForceExitStatus=143
 Restart=on-failure
 RestartSec=10
 UMask=0077
