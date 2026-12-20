@@ -66,8 +66,8 @@ For existing installations, follow the [verified backup, LAN HTTPS and Cloudflar
 
 ### Search, filtering, and discovery
 
-- Search by song name, with an option to include Admin notes.
-- Include or exclude instruments, vibes, Finish values, years, and Admin ratings. Browse collections as separate playlists below search.
+- Search song names, notes, and comments across accessible recordings and alternate versions.
+- Filters update the feed immediately. On mobile, tap Finish values and Archive Admin ratings to include them. Instruments, vibes, years, and available interaction filters support both inclusion and exclusion. Desktop also supports exclusions for Finish and ratings.
 - Admin filtering by users who rated, liked, commented on, or uploaded a version of a song.
 - Filter to the current user's liked songs.
 - Admin-only filter for recordings without instrument or vibe tags.
@@ -260,7 +260,7 @@ The default Owner's stable internal ID is `adam` for data-schema compatibility. 
 
 ## Collections
 
-Collections are playlists with their own pages at `/collections/[id]`. Open the collapsible **Collections** panel below the library search to browse accessible playlists or create one. Every signed-in member can create a collection; new collections are private by default. Explicitly public collections are available to every signed-in account on the site. Public does not bypass login.
+Collections are playlists with their own pages at `/collections/[id]`. Open **Collections** above search on mobile or below search on desktop to browse accessible playlists or create one. Every signed-in member can create a collection; new collections are private by default. Explicitly public collections are available to every signed-in account on the site. Public does not bypass login.
 
 The creator can rename a collection, make it private, and invite or remove existing archive members through **Sharing & settings**. Only the creator and invited members can add, remove, or reorder songs. Anyone with access can rate songs and join the collection conversation above the playlist. Private collection members can see everyone's song ratings within that collection; ordinary library and public collection rating visibility stays the same. Private collections and their conversations are hidden from uninvited accounts, including administrators.
 

@@ -1,4 +1,7 @@
 'use client';
+import { matchesRecording } from '@/lib/library-search';
+import { MobileFilters, MobileIcon, Sheet, initials, useMobileLibrary } from './mobile-library';
+import mobileStyles from './mobile-library.module.css';
 import { MiniPlayer, modes, type EndMode } from './mini-player';
 import theme from './library-theme.module.css';
 import { LibrarySidebar } from './library-sidebar';
@@ -90,6 +93,7 @@ interface ArchiveUser {
 }
 
 interface AudioCardProps {
+  mobile: boolean;
   file: AudioFile;
   setFiles: React.Dispatch<React.SetStateAction<AudioFile[]>>;
   isActive: boolean;
@@ -415,7 +419,7 @@ const adamRatingColorClass = 'text-[#3680e9]';
 const userRatingColorClass = 'text-[#67974f]';
 const emptyRatingColorClass = 'text-[#6e7273]/70';
 const getResponsiveWaveformHeight = () => (
-  typeof window !== 'undefined' && window.innerWidth < 640 ? 176 : 92
+  typeof window !== 'undefined' && window.matchMedia('(width < 48rem)').matches ? 64 : 92
 );
 
 const StarIcon = ({ filled, size = 'h-4 w-4' }: { filled: boolean; size?: string }) => (
@@ -496,6 +500,7 @@ const SidebarChevron = ({ open }: { open: boolean }) => (
 );
 
 const AudioCard = memo(function AudioCard({
+  mobile,
   file: project,
   setFiles,
   isActive,
@@ -529,6 +534,7 @@ const AudioCard = memo(function AudioCard({
   const [hoveredAdamRating, setHoveredAdamRating] = useState(0);
   const [hoveredUserRating, setHoveredUserRating] = useState(0);
   const [openTagPicker, setOpenTagPicker] = useState<'instruments' | 'vibes' | null>(null);
+  const [mobileSheet, setMobileSheet] = useState<'actions' | 'ratings' | 'tags' | null>(null);
   const [isRenaming, setIsRenaming] = useState(false);
   const [renameDraft, setRenameDraft] = useState(project.name);
   const [showVersions, setShowVersions] = useState(false);
@@ -1498,37 +1504,35 @@ const AudioCard = memo(function AudioCard({
     </div>
   );
 
+  const average = mobile && canRateAsOwner && otherUserRatings.length
+    ? otherUserRatings.reduce((sum, entry) => sum + entry.rating, 0) / otherUserRatings.length
+    : 0;
+  const ratingStars = (rating: number, owner: boolean, editable: boolean) => (
+    <span className={owner ? mobileStyles.ownerStars : mobileStyles.memberStars}>
+      {[1, 2, 3, 4, 5].map(star => {
+        const color = star <= rating ? (owner ? adamRatingColorClass : userRatingColorClass) : emptyRatingColorClass;
+        const mark = <StarIcon filled={star <= rating} size={owner ? 'size-5' : 'size-6'} />;
+        return editable ? (
+          <button key={star} type="button" className={color} aria-pressed={star === rating}
+            aria-label={`Set ${owner ? adminName + '’s' : 'your'} rating to ${star} stars`}
+            onClick={() => handleUserRatingChange(star, owner ? ownerId : currentUser.id)}>{mark}</button>
+        ) : (
+          <span key={star} className={`relative ${color}`}>
+            {mark}
+            {rating > star - 1 && rating < star && (
+              <span className={`absolute inset-0 ${userRatingColorClass}`} style={{ clipPath: `inset(0 ${(star - rating) * 100}% 0 0)` }}>
+                <StarIcon filled size="size-6" />
+              </span>
+            )}
+          </span>
+        );
+      })}
+    </span>
+  );
   return (
     <div ref={cardRef} className={`audio-card relative overflow-visible border-b border-border/70 bg-[#10181e]/92 px-3 py-3 scroll-mt-24 transition hover:bg-[#11191f] sm:px-4 md:px-6 ${showVersions || showLinkSearch || showSendPanel ? 'z-[100]' : 'z-0'}`}>
       {saveError && <p role="alert" className="mb-2 text-sm text-red-300">{saveError} <button className="underline" onClick={() => setSaveError('')}>Dismiss</button></p>}
       <div className="grid gap-3 md:grid-cols-[2.75rem_minmax(0,1fr)] md:items-start md:gap-3">
-        <div className="relative z-40 order-1 flex items-center justify-between gap-3 md:hidden">
-          <span className="truncate text-[11px] font-light text-muted-foreground opacity-75 md:hidden" title={file.projectId ? selectedVersionMetadata : `Recorded ${formatCreatedDate(file)}`}>
-            {file.projectId ? selectedVersionMetadata : [finish ? displayTag(finish) : '', file.year || 'N/A'].filter(Boolean).join(' - ')}
-          </span>
-          <button
-            type="button"
-            onClick={handleCardPlayButton}
-            className={`relative z-40 flex h-9 w-9 shrink-0 items-center justify-center rounded-full border transition md:hidden ${
-              isActive
-                ? 'border-accent/60 bg-accent/15 text-accent'
-                : 'border-border/70 bg-background/55 text-foreground hover:border-accent/45 hover:text-accent'
-            }`}
-            aria-label={isCardPlaying ? `Pause ${file.name}` : `Play ${file.name}`}
-            title={isCardPlaying ? `Pause ${file.name}` : `Play ${file.name}`}
-          >
-            {isCardPlaying ? (
-              <svg className="h-3.5 w-3.5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-                <path d="M5.5 4.5h3v11h-3zm6 0h3v11h-3z" />
-              </svg>
-            ) : (
-              <svg className="ml-0.5 h-3.5 w-3.5" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-                <path d="M7 4.5v11l9-5.5-9-5.5z" />
-              </svg>
-            )}
-          </button>
-        </div>
-
         <div className="relative z-40 order-2 hidden md:flex md:justify-center md:pt-0">
           <button
             type="button"
@@ -1554,7 +1558,13 @@ const AudioCard = memo(function AudioCard({
         </div>
 
         <div className="relative order-3 min-w-0">
-          <div className={`relative flex min-w-0 items-start gap-2 md:pr-44 ${showVersions ? 'z-[120]' : 'z-20'}`}>
+          <div className={`relative flex min-w-0 items-center gap-3 md:items-start md:gap-2 md:pr-44 ${showVersions ? 'z-[120]' : 'z-20'}`}>
+            {mobile && <button className={mobileStyles.play} onClick={handleCardPlayButton}
+              aria-label={`${isCardPlaying ? 'Pause' : 'Play'} ${file.name}`}>
+              <svg width="22" height="22" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
+                <path d={isCardPlaying ? 'M5 4h3v12H5zm7 0h3v12h-3z' : 'M6 4v12l10-6z'} />
+              </svg>
+            </button>}
             <div className="min-w-0 flex-1">
               {isRenaming ? (
                 <input
@@ -1573,7 +1583,7 @@ const AudioCard = memo(function AudioCard({
                   autoFocus
                 />
               ) : (
-                <div className="relative inline-flex max-w-full min-w-0 items-baseline gap-2 rounded bg-[#0b0f14]/25 px-2 py-0.5 shadow-[0_0_9px_rgba(11,15,20,0.22)] backdrop-blur-[1px]">
+                <div className="md:relative inline-flex max-w-full min-w-0 items-baseline gap-2 rounded md:bg-[#0b0f14]/25 md:px-2 md:py-0.5 md:shadow-[0_0_9px_rgba(11,15,20,0.22)] md:backdrop-blur-[1px]">
                   {uploads.length > 0 ? (
                     <button
                       type="button"
@@ -1582,7 +1592,7 @@ const AudioCard = memo(function AudioCard({
                       aria-expanded={showVersions}
                       aria-label={`Choose a version of ${project.name}`}
                     >
-                      <h2 className="min-w-0 truncate text-xl font-semibold leading-8 text-foreground underline decoration-accent/55 decoration-1 underline-offset-4 md:text-2xl">
+                      <h2 className="min-w-0 truncate text-lg font-semibold leading-6 md:leading-8 text-foreground md:underline decoration-accent/55 decoration-1 underline-offset-4 md:text-2xl">
                         {project.name}
                       </h2>
                       <svg className={`h-4 w-4 shrink-0 text-muted-foreground/70 transition ${showVersions ? 'rotate-180' : ''}`} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
@@ -1593,7 +1603,7 @@ const AudioCard = memo(function AudioCard({
                       </span>
                     </button>
                   ) : (
-                    <h2 className="min-w-0 truncate text-xl font-semibold leading-8 text-foreground md:text-2xl">
+                    <h2 className="min-w-0 truncate text-lg font-semibold leading-6 md:leading-8 text-foreground md:text-2xl">
                       {project.name}
                     </h2>
                   )}
@@ -1604,14 +1614,14 @@ const AudioCard = memo(function AudioCard({
                     </span>
                   ) : file.year ? (
                     <span
-                      className="shrink-0 text-xs font-light text-muted-foreground/65"
+                      className="hidden md:inline shrink-0 text-xs font-light text-muted-foreground/65"
                       title={`Recorded ${formatCreatedDate(file)}`}
                     >
                       {file.year}
                     </span>
                   ) : null}
                   {!file.projectId && file.originalName && file.originalName !== project.name && (
-                    <span className="hidden min-w-0 truncate text-sm font-light text-muted-foreground/70 sm:block">
+                    <span className="hidden min-w-0 truncate text-sm font-light text-muted-foreground/70 md:block">
                       ({file.originalName})
                     </span>
                   )}
@@ -1622,7 +1632,7 @@ const AudioCard = memo(function AudioCard({
                         setRenameDraft(project.name);
                         setIsRenaming(true);
                       }}
-                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 text-muted-foreground opacity-60 transition hover:border-border hover:text-foreground hover:opacity-100"
+                      className="hidden md:inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-border/60 text-muted-foreground opacity-60 transition hover:border-border hover:text-foreground hover:opacity-100"
                       title="Rename song project"
                       aria-label={`Rename ${project.name}`}
                     >
@@ -1632,7 +1642,7 @@ const AudioCard = memo(function AudioCard({
                     </button>
                   )}
                   {showVersions && (
-                    <div className="absolute left-0 top-[calc(100%+0.35rem)] z-[200] w-[min(28rem,calc(100vw-2rem))] overflow-hidden rounded-md border border-border/75 bg-[#0d1419]/98 py-1 shadow-2xl shadow-black/50 backdrop-blur">
+                    <div className="absolute left-0 top-[calc(100%+0.35rem)] z-[200] w-full md:w-[min(28rem,calc(100vw-2rem))] overflow-hidden rounded-md border border-border/75 bg-[#0d1419]/98 py-1 shadow-2xl shadow-black/50 backdrop-blur">
                       <button
                         type="button"
                         onClick={() => {
@@ -1680,7 +1690,11 @@ const AudioCard = memo(function AudioCard({
                   )}
                 </div>
               )}
+              {mobile && <div className="truncate text-xs text-muted-foreground">
+                {file.projectId ? selectedVersionMetadata : [finish && displayTag(finish), file.year].filter(Boolean).join(' · ')}
+              </div>}
             </div>
+            {mobile && <button className="-mr-2 grid size-11 shrink-0 place-items-center text-muted-foreground" onClick={() => setMobileSheet('actions')} aria-label={`More actions for ${project.name}`}><MobileIcon name="more"/></button>}
           </div>
           <div className="hidden absolute right-52 top-0 z-30 overflow-hidden rounded border border-border/70 bg-[#0f171c]/80 opacity-70 shadow-sm backdrop-blur transition hover:opacity-90">
             <button
@@ -1769,111 +1783,44 @@ const AudioCard = memo(function AudioCard({
           )}
           {project.canEdit && !collectionId && showSendPanel && renderSendPanel('right-52 top-10 hidden md:block')}
 
-          <div className="relative mt-1 min-h-40 min-w-0 sm:min-h-36 md:-ml-[3.25rem] md:-mt-5 md:w-[calc(100%+3.25rem)] md:min-h-[118px]">
-            <div className="hidden absolute right-0 top-0 z-10 overflow-hidden rounded border border-border/70 bg-[#0f171c]/80 opacity-70 shadow-sm backdrop-blur transition hover:opacity-90">
-              <button
-                type="button"
-                onClick={handleVolumeBoostClick}
-                className={`min-h-8 px-3 py-1 text-xs font-medium leading-none transition ${
-                  isVolumeBoosted
-                    ? 'bg-accent/15 text-accent'
-                    : volumeBoostConfirming
-                      ? 'bg-accent/10 text-accent'
-                      : 'text-muted-foreground hover:text-foreground'
-                }`}
-                title={`Boost this song by ${VOL_BOOST_DB} dB`}
-              >
-                {isVolumeBoosted ? `+${VOL_BOOST_DB} dB` : volumeBoostConfirming ? 'Confirm' : 'Vol Boost'}
-              </button>
-            </div>
-            <div className="absolute right-0 top-0 z-10 inline-flex overflow-hidden rounded border border-border/70 bg-[#0f171c]/80 opacity-70 shadow-sm backdrop-blur transition hover:opacity-90 md:hidden">
-              <button
-                type="button"
-                onClick={refreshWaveform}
-                disabled={waveformRefreshing}
-                className="inline-flex h-8 w-9 items-center justify-center text-muted-foreground transition hover:text-foreground disabled:opacity-35"
-                title="Refresh waveform"
-                aria-label={`Refresh waveform for ${file.name}`}
-              >
-                <svg className={`h-3.5 w-3.5 ${waveformRefreshing ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M20 11a8.1 8.1 0 0 0-15.5-2M4 5v4h4m-4 4a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4" />
-                </svg>
-              </button>
-              <a
-                href={recordingUrl(`/api/files/${encodeURIComponent(file.id)}/audio?download=1`)}
-                download={file.originalName || file.name}
-                className="inline-flex h-8 w-9 items-center justify-center border-l border-border/70 text-muted-foreground transition hover:text-foreground"
-                title="Download audio"
-                aria-label={`Download ${file.name}`}
-              >
-                <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 3v11m0 0 4-4m-4 4-4-4M5 19h14" />
-                </svg>
-              </a>
-              {canEdit && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowLinkSearch(prev => !prev);
-                    setShowSendPanel(false);
-                    setLinkSearchQuery('');
-                    setLinkError('');
-                  }}
-                  className={`inline-flex h-8 w-9 items-center justify-center border-l border-border/70 transition ${showLinkSearch ? 'bg-accent/10 text-accent' : 'text-muted-foreground hover:text-foreground'}`}
-                  title={`Link ${project.name} to another song`}
-                  aria-label={`Link ${project.name} to another song`}
-                  aria-expanded={showLinkSearch}
-                >
-                  <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1m3.1 5.8a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20l1.1-1.1" />
-                  </svg>
-                </button>
-              )}
-              {project.canEdit && !collectionId && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowSendPanel(prev => !prev);
-                    setShowLinkSearch(false);
-                    setSelectedRecipientId('');
-                    setSendNote('');
-                    setSendError('');
-                    setSendSuccess('');
-                  }}
-                  className={`inline-flex h-8 w-9 items-center justify-center border-l border-border/70 transition ${showSendPanel ? 'bg-accent/10 text-accent' : 'text-muted-foreground hover:text-foreground'}`}
-                  title={`Send ${project.name} to a user`}
-                  aria-label={`Send ${project.name} to a user`}
-                  aria-expanded={showSendPanel}
-                >
-                  <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 5h16v14H4zM4 7l8 6 8-6" />
-                  </svg>
-                </button>
-              )}
-            </div>
-            {project.canEdit && showLinkSearch && renderLinkSearchPanel(
-              'right-0 top-10 md:hidden',
-              `link-song-mobile-${project.id}`,
-            )}
-            {project.canEdit && !collectionId && showSendPanel && renderSendPanel('right-0 top-10 md:hidden')}
+          {mobile && mobileSheet === 'actions' && <Sheet title={project.name} onClose={() => setMobileSheet(null)}>
+            {project.canEdit && <button onClick={() => { setMobileSheet(null); setRenameDraft(project.name); setIsRenaming(true); }}>Rename song</button>}
+            {file.canUploadVersion && <button onClick={() => { setMobileSheet(null); setShowUpload(!showUpload); setUploadError(''); }}>{showUpload ? 'Close upload' : 'Upload version'}</button>}
+            {project.canEdit && <button onClick={() => {
+              setMobileSheet(null); setShowLinkSearch(true); setLinkSearchQuery(''); setLinkError('');
+            }}>Link another song</button>}
+            {project.canEdit && !collectionId && <button onClick={() => {
+              setMobileSheet(null); setShowSendPanel(true); setSelectedRecipientId(''); setSendNote(''); setSendError(''); setSendSuccess('');
+            }}>Send to a member</button>}
+            <a href={recordingUrl(`/api/files/${encodeURIComponent(file.id)}/audio?download=1`)} download={file.originalName || file.name}>Download audio</a>
+            {file.stems && <a href={recordingUrl(`/api/files/${encodeURIComponent(file.id)}/stems`)} download={file.stems.name}>Download stems</a>}
+            <button disabled={waveformRefreshing} onClick={() => { setMobileSheet(null); void refreshWaveform(); }}>Refresh waveform</button>
+          </Sheet>}
+          {mobile && project.canEdit && showLinkSearch && <Sheet title="Link another song" onClose={() => setShowLinkSearch(false)}>
+            {renderLinkSearchPanel(mobileStyles.panel, `link-song-mobile-${project.id}`)}
+          </Sheet>}
+          {mobile && project.canEdit && !collectionId && showSendPanel && <Sheet title="Send to a member" onClose={() => setShowSendPanel(false)}>
+            {renderSendPanel(mobileStyles.panel)}
+          </Sheet>}
+          <div className="relative mt-3 min-w-0 md:-ml-[3.25rem] md:-mt-5 md:w-[calc(100%+3.25rem)] md:min-h-[118px]">
             {playbackError && <p role="alert" className="text-sm text-red-400">{playbackError}</p>}
             <div
               ref={waveformRef}
-              className="min-h-40 w-full cursor-pointer pt-8 sm:min-h-36 md:min-h-[118px] md:pt-2"
+              className="min-h-16 w-full cursor-pointer md:min-h-[118px] md:pt-2"
             >
               {!shouldRenderWaveform && (
-                <div className="flex h-32 w-full items-center justify-center text-xs text-muted-foreground/75 md:h-24">
+                <div className="flex h-16 w-full items-center justify-center text-xs text-muted-foreground/75 md:h-24">
                   Waveform loads on scroll
                 </div>
               )}
             </div>
             {durationLabel && (
-              <span className="pointer-events-none absolute bottom-10 right-0 z-30 rounded bg-[#0b0f14]/80 px-1.5 py-0.5 text-sm font-light text-muted-foreground/90 shadow-sm backdrop-blur md:bottom-8">
+              <span className="pointer-events-none absolute bottom-0 right-0 z-30 rounded bg-[#0b0f14]/80 px-1.5 py-0.5 text-xs md:text-sm font-light text-foreground/90 shadow-sm backdrop-blur md:bottom-8 md:text-muted-foreground/90">
                 {timeLabel}
               </span>
             )}
             {markerDuration > 0 && comments.some(comment => typeof comment.timestamp === 'number') && (
-              <div className="pointer-events-none absolute inset-x-0 top-8 z-20 h-[calc(100%-2.25rem)] md:top-2 md:h-[calc(100%-0.75rem)]">
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-20 h-full md:top-2 md:h-[calc(100%-0.75rem)]">
                 {comments.filter(comment => typeof comment.timestamp === 'number').map(comment => (
                   <button
                     key={comment.id}
@@ -1903,6 +1850,53 @@ const AudioCard = memo(function AudioCard({
             )}
           </div>
 
+          {mobile ? <>
+            <div className={mobileStyles.metadata}>
+              <button className={mobileStyles.tags} disabled={!canEdit} aria-label={canEdit ? 'Edit tags' : 'Tags'} onClick={() => setMobileSheet('tags')}>
+                {[...instruments, ...vibes].map((tag, i) => <span key={i}>{displayTag(tag)}</span>)}
+                {!instruments.length && !vibes.length && canEdit && '+ Add tags'}
+              </button>
+              <div className={mobileStyles.owner} title={`${adminName} · ${adamRating || 'Unrated'}`}>
+                {ratingStars(adamRating, true, canRateAsOwner)}
+                <span className={mobileStyles.avatar} aria-label={adminName}>{initials(adminName)}</span>
+              </div>
+            </div>
+            {canEdit && mobileSheet === 'tags' && <Sheet title="Edit tags" onClose={() => setMobileSheet(null)}>
+              {(['instruments', 'vibes'] as const).map(field => (
+                <div key={field} className="mb-4">
+                  <h3 className="capitalize">{field}</h3>
+                  <div className={mobileStyles.options}>
+                    {(field === 'instruments' ? instrumentChoices : vibeChoices).map(tag =>
+                      <button key={tag} disabled={savingTags} aria-pressed={(field === 'instruments' ? instruments : vibes).includes(tag)}
+                        onClick={() => toggleTag(field, tag)}>{displayTag(tag)}</button>)}
+                  </div>
+                </div>
+              ))}
+            </Sheet>}
+            <div className={mobileStyles.actions}>
+              <button onClick={toggleLike} aria-label={file.liked ? 'Unlike' : 'Like'} aria-pressed={!!file.liked} className={file.liked ? 'text-red-400' : ''}><MobileIcon name="heart" filled={file.liked}/></button>
+              <button aria-label={`Comments ${comments.length}`} aria-expanded={showComments} onClick={() => setShowComments(!showComments)}>
+                <MobileIcon name="comments"/>{hasComments && comments.length}
+              </button>
+              {(canEdit || hasNotes) && <button aria-label="Notes" aria-expanded={showNotes} onClick={() => setShowNotes(!showNotes)}><MobileIcon name="notes"/></button>}
+              <button aria-label="Collections" aria-expanded={showCollections} onClick={() => {
+                if (!showCollections) window.dispatchEvent(new Event('collections-changed'));
+                setShowCollections(!showCollections);
+              }}><MobileIcon name="collections" filled={hasCollections}/></button>
+              {canRateAsOwner ? (
+                <button className={mobileStyles.average} aria-label={`Member ratings: ${average.toFixed(1)} from ${otherUserRatings.length}`} onClick={() => setMobileSheet('ratings')}>
+                  {ratingStars(average, false, false)}
+                  <b>{average ? average.toFixed(1) : '–'}</b> ({otherUserRatings.length})
+                </button>
+              ) : ratingStars(currentUserRating, false, true)}
+            </div>
+            {canRateAsOwner && mobileSheet === 'ratings' && <Sheet title="Member ratings" onClose={() => setMobileSheet(null)}>
+              {!otherUserRatings.length && <p>No ratings yet.</p>}
+              {otherUserRatings.map(({user, rating}) => <div key={user.id} className={mobileStyles.ratingRow}>
+                <span className="truncate">{user.name}</span>{ratingStars(rating, false, false)}
+              </div>)}
+            </Sheet>}
+          </> : <>
           <div className="relative z-20 mt-2 grid gap-3 md:-ml-[3.25rem] md:-mt-5 md:w-[calc(100%+3.25rem)] md:block">
             <div className="min-w-0 space-y-1.5 md:pb-1 md:pr-[20rem]">
               <div className="flex items-center gap-1.5">
@@ -2149,72 +2143,7 @@ const AudioCard = memo(function AudioCard({
               )}
             </div>
           )}
-
-          <div className="mt-3 grid grid-cols-[4.75rem_auto] items-center gap-x-3 gap-y-1 rounded border border-border/35 bg-background/45 p-2 md:hidden">
-            <span className="text-xs font-light text-muted-foreground">{adminName}&apos;s</span>
-            <div className="flex items-center">
-              {[1, 2, 3, 4, 5].map((star) => (
-                canRateAsOwner ? (
-                  <button
-                    key={star}
-                    type="button"
-                    onClick={() => handleUserRatingChange(star, ownerId)}
-                    onMouseEnter={() => setHoveredAdamRating(star)}
-                    onMouseLeave={() => setHoveredAdamRating(0)}
-                    className={`inline-flex h-8 w-7 items-center justify-center ${star <= displayedAdamRating ? adamRatingColorClass : emptyRatingColorClass}`}
-                    aria-pressed={adamRating === star} aria-label={`Set ${adminName}'s rating to ${star} stars`}
-                    title={`Set ${adminName}'s rating to ${star}`}
-                  >
-                    <StarIcon filled={star <= displayedAdamRating} />
-                  </button>
-                ) : (
-                  <span
-                    key={star}
-                    className={`inline-flex h-8 w-7 items-center justify-center ${star <= adamRating ? adamRatingColorClass : emptyRatingColorClass}`}
-                  >
-                    <StarIcon filled={star <= adamRating} />
-                  </span>
-                )
-              ))}
-            </div>
-            {(canEdit || showAllRatings) && (
-              otherUserRatings.map(({ user, rating }) => (
-                <Fragment key={user.id}>
-                  <span className="truncate text-xs font-light text-muted-foreground" title={user.name}>{user.name}</span>
-                  <div className="flex items-center">
-                    {[1, 2, 3, 4, 5].map((star) => (
-                      <span
-                        key={star}
-                        className={`inline-flex h-8 w-7 items-center justify-center ${star <= rating ? userRatingColorClass : emptyRatingColorClass}`}
-                      >
-                        <StarIcon filled={star <= rating} />
-                      </span>
-                    ))}
-                  </div>
-                </Fragment>
-              ))
-            )}
-            {!canRateAsOwner && (
-              <>
-                <span className="text-xs font-light text-muted-foreground">Yours</span>
-                <div className="flex items-center">
-                  {[1, 2, 3, 4, 5].map((star) => (
-                    <button
-                      key={star}
-                      type="button"
-                      aria-label={`Set your rating to ${star} stars`} aria-pressed={currentUserRating === star}
-                    onClick={() => handleUserRatingChange(star)}
-                      onMouseEnter={() => setHoveredUserRating(star)}
-                      onMouseLeave={() => setHoveredUserRating(0)}
-                      className={`inline-flex h-8 w-7 items-center justify-center ${star <= displayedUserRating ? userRatingColorClass : emptyRatingColorClass}`}
-                    >
-                      <StarIcon filled={star <= displayedUserRating} />
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
-          </div>
+          </>}
         </div>
 
         <div className="pointer-events-auto absolute right-4 top-3 z-40 hidden max-w-[11.5rem] rounded bg-[#0b0f14]/30 px-2 py-1.5 shadow-[0_0_12px_rgba(11,15,20,0.28)] backdrop-blur-[1px] md:grid md:grid-cols-[3.7rem_auto] md:max-h-[7.5rem] md:overflow-y-auto md:items-center md:gap-x-2 md:gap-y-1">
@@ -2578,7 +2507,9 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchNotes, setSearchNotes] = useState(false);
+  const mobile = useMobileLibrary();
+  const [mobilePane, setMobilePane] = useState<'library' | 'collections' | 'activity' | 'inbox'>('library');
+  const [mobileMenu, setMobileMenu] = useState<'account' | 'random' | null>(null);
   const [collapsedFilters, setCollapsedFilters] = useState({
     instruments: true,
     vibes: true,
@@ -2593,6 +2524,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     setCurrentArchive(archive); setArchiveName(archive?.name || 'Your archives');
     setPaneMode('activity');
     setShowActivity(false);
+    setMobilePane('library');
     setSelectedFinishes(!collectionId && archive?.id === 'adam' && initialSettings.current.legacyDefaults ? ['Tracked', 'Recorder'] : []);
     setInstrumentOptions(archive?.id === 'adam' ? initialSettings.current.defaultInstruments || [] : ['Guitar', 'Vocals', 'Bass', 'Drums', 'Synth']);
     setVibeOptions(archive?.id === 'adam' ? initialSettings.current.defaultVibes || [] : []);
@@ -2734,51 +2666,15 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     return compareByName(a, b);
   }, [randomSortSeed, sortBy, sortDirection]);
 
-  const matchesFilters = useCallback((file: AudioFile) => {
-    const normalizedSearch = searchQuery.trim().toLowerCase();
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const matchesFiltersExcept = useCallback((file: AudioFile, except?: FilterCategory) => {
     const instruments = getTags(file, 'instruments', 'instrument');
     const vibes = getTags(file, 'vibes', 'vibe');
     const interactionUserIds = getInteractionUserIds(file);
     const fileYear = file.year || 0;
     const adamRating = getAdamRating(file);
-    const matchesSearch = normalizedSearch.length === 0
-      || file.name.toLowerCase().includes(normalizedSearch)
-      || (searchNotes && getNoteText(file).toLowerCase().includes(normalizedSearch));
-
-
     return (
-      matchesSearch &&
-      (!likedOnly || Boolean(file.liked)) &&
-      (!untaggedOnly || isUntaggedFile(file)) &&
-      (selectedInstruments.length === 0 || hasAny(instruments, selectedInstruments)) &&
-      !hasAny(instruments, excludedInstruments) &&
-      (selectedVibes.length === 0 || hasAny(vibes, selectedVibes)) &&
-      !hasAny(vibes, excludedVibes) &&
-      (selectedFinishes.length === 0 || (file.finish ? selectedFinishes.includes(file.finish) : false)) &&
-      (!file.finish || !excludedFinishes.includes(file.finish)) &&
-      (selectedInteractionUsers.length === 0 || hasAny(interactionUserIds, selectedInteractionUsers)) &&
-      !hasAny(interactionUserIds, excludedInteractionUsers) &&
-      (selectedYears.length === 0 || selectedYears.includes(fileYear)) &&
-      !excludedYears.includes(fileYear) &&
-      (selectedAdamRatings.length === 0 || selectedAdamRatings.includes(adamRating)) &&
-      !excludedAdamRatings.includes(adamRating)
-    );
-  }, [excludedAdamRatings, excludedFinishes, excludedInstruments, excludedInteractionUsers, excludedVibes, excludedYears, likedOnly, searchNotes, searchQuery, selectedAdamRatings, selectedFinishes, selectedInstruments, selectedInteractionUsers, selectedVibes, selectedYears, untaggedOnly]);
-
-  const matchesFiltersExcept = useCallback((file: AudioFile, except: FilterCategory) => {
-    const normalizedSearch = searchQuery.trim().toLowerCase();
-    const instruments = getTags(file, 'instruments', 'instrument');
-    const vibes = getTags(file, 'vibes', 'vibe');
-    const interactionUserIds = getInteractionUserIds(file);
-    const fileYear = file.year || 0;
-    const adamRating = getAdamRating(file);
-    const matchesSearch = normalizedSearch.length === 0
-      || file.name.toLowerCase().includes(normalizedSearch)
-      || (searchNotes && getNoteText(file).toLowerCase().includes(normalizedSearch));
-
-
-    return (
-      matchesSearch &&
+      matchesRecording(file, normalizedSearch) &&
       (!likedOnly || Boolean(file.liked)) &&
       (!untaggedOnly || isUntaggedFile(file)) &&
       (except === 'instruments' || ((selectedInstruments.length === 0 || hasAny(instruments, selectedInstruments)) && !hasAny(instruments, excludedInstruments))) &&
@@ -2788,39 +2684,9 @@ export default function Library({ collectionId }: { collectionId?: string }) {
       (except === 'years' || ((selectedYears.length === 0 || selectedYears.includes(fileYear)) && !excludedYears.includes(fileYear))) &&
       (except === 'adamsRatings' || ((selectedAdamRatings.length === 0 || selectedAdamRatings.includes(adamRating)) && !excludedAdamRatings.includes(adamRating)))
     );
-  }, [excludedAdamRatings, excludedFinishes, excludedInstruments, excludedInteractionUsers, excludedVibes, excludedYears, likedOnly, searchNotes, searchQuery, selectedAdamRatings, selectedFinishes, selectedInstruments, selectedInteractionUsers, selectedVibes, selectedYears, untaggedOnly]);
+  }, [excludedAdamRatings, excludedFinishes, excludedInstruments, excludedInteractionUsers, excludedVibes, excludedYears, likedOnly, normalizedSearch, selectedAdamRatings, selectedFinishes, selectedInstruments, selectedInteractionUsers, selectedVibes, selectedYears, untaggedOnly]);
 
-  const matchesRandomFilters = useCallback((file: AudioFile) => {
-    const normalizedSearch = searchQuery.trim().toLowerCase();
-    const instruments = getTags(file, 'instruments', 'instrument');
-    const vibes = getTags(file, 'vibes', 'vibe');
-    const interactionUserIds = getInteractionUserIds(file);
-    const fileYear = file.year || 0;
-    const adamRating = getAdamRating(file);
-    const matchesSearch = normalizedSearch.length === 0
-      || file.name.toLowerCase().includes(normalizedSearch)
-      || (searchNotes && getNoteText(file).toLowerCase().includes(normalizedSearch));
-
-
-    return (
-      matchesSearch &&
-      (!likedOnly || Boolean(file.liked)) &&
-      (!untaggedOnly || isUntaggedFile(file)) &&
-      (selectedInstruments.length === 0 || hasAny(instruments, selectedInstruments)) &&
-      !hasAny(instruments, excludedInstruments) &&
-      (selectedVibes.length === 0 || hasAny(vibes, selectedVibes)) &&
-      !hasAny(vibes, excludedVibes) &&
-      (selectedFinishes.length === 0 || (file.finish ? selectedFinishes.includes(file.finish) : false)) &&
-      (!file.finish || !excludedFinishes.includes(file.finish)) &&
-      (selectedInteractionUsers.length === 0 || hasAny(interactionUserIds, selectedInteractionUsers)) &&
-      !hasAny(interactionUserIds, excludedInteractionUsers) &&
-      (selectedYears.length === 0 || selectedYears.includes(fileYear)) &&
-      !excludedYears.includes(fileYear) &&
-      (selectedAdamRatings.length === 0 || selectedAdamRatings.includes(adamRating)) &&
-      !excludedAdamRatings.includes(adamRating)
-    );
-  }, [excludedAdamRatings, excludedFinishes, excludedInstruments, excludedInteractionUsers, excludedVibes, excludedYears, likedOnly, searchNotes, searchQuery, selectedAdamRatings, selectedFinishes, selectedInstruments, selectedInteractionUsers, selectedVibes, selectedYears, untaggedOnly]);
-
+  const matchesFilters = useCallback((file: AudioFile) => matchesFiltersExcept(file), [matchesFiltersExcept]);
   const sortedFilteredFiles = useMemo(() => {
     const matches = files.filter(matchesFilters);
     if (sortBy !== 'playlist' || !selectedCollection) return matches.sort(compareFiles);
@@ -2830,8 +2696,8 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   }, [compareFiles, files, matchesFilters, sortBy, selectedCollection]);
 
   const randomCandidates = useMemo(() => {
-    return files.filter(matchesRandomFilters);
-  }, [files, matchesRandomFilters]);
+    return files.filter(matchesFilters);
+  }, [files, matchesFilters]);
 
   const activityFileIds = useMemo(() => new Set(
     files
@@ -2848,7 +2714,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
 
   const matchingFiles = useMemo(() => {
     if (showActivity) {
-      return files.filter(file => activityFileIds.has(file.id)).sort(compareFiles);
+      return sortedFilteredFiles.filter(file => activityFileIds.has(file.id));
     }
 
     if (!randomTrackIds) return sortedFilteredFiles;
@@ -2856,13 +2722,12 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     const fileById = new Map(files.map(file => [file.id, file]));
     return randomTrackIds.flatMap(id => {
       const file = fileById.get(id);
-      return file && matchesRandomFilters(file) ? [file] : [];
+      return file && matchesFilters(file) ? [file] : [];
     });
-  }, [activityFileIds, compareFiles, files, matchesRandomFilters, randomTrackIds, showActivity, sortedFilteredFiles]);
+  }, [activityFileIds, files, matchesFilters, randomTrackIds, showActivity, sortedFilteredFiles]);
 
   const filterKey = useMemo(() => JSON.stringify({
     playlistRevision,
-    searchNotes,
     searchQuery,
     selectedFinishes,
     selectedInstruments,
@@ -2883,7 +2748,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     showActivity,
     sortBy,
     sortDirection,
-  }), [playlistRevision, excludedAdamRatings, excludedFinishes, excludedInstruments, excludedInteractionUsers, excludedVibes, excludedYears, likedOnly, randomSortSeed, randomTrackIds, searchNotes, searchQuery, selectedAdamRatings, selectedFinishes, selectedInstruments, selectedInteractionUsers, selectedVibes, selectedYears, showActivity, sortBy, sortDirection, untaggedOnly]);
+  }), [playlistRevision, excludedAdamRatings, excludedFinishes, excludedInstruments, excludedInteractionUsers, excludedVibes, excludedYears, likedOnly, randomSortSeed, randomTrackIds, searchQuery, selectedAdamRatings, selectedFinishes, selectedInstruments, selectedInteractionUsers, selectedVibes, selectedYears, showActivity, sortBy, sortDirection, untaggedOnly]);
 
   const filteredFiles = useStableFilterResults(files, matchingFiles, filterKey);
 
@@ -3585,13 +3450,88 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     setEndMode(next);
   };
 
+  const clearFilters = () => {
+    setLikedOnly(false); setUntaggedOnly(false);
+    setSelectedInstruments([]); setExcludedInstruments([]);
+    setSelectedVibes([]); setExcludedVibes([]);
+    setSelectedYears([]); setExcludedYears([]);
+    setSelectedFinishes([]); setExcludedFinishes([]);
+    setSelectedAdamRatings([]); setExcludedAdamRatings([]);
+    setSelectedInteractionUsers([]); setExcludedInteractionUsers([]);
+  };
+  const mobileFilterCount = activeFilterCount - (searchQuery.trim() ? 1 : 0);
+  const filterChoices = <T extends FilterValue>(
+    values: T[], label: (value: T) => string,
+    selected: T[], setSelected: Dispatch<SetStateAction<T[]>>,
+    excluded: T[], setExcluded: Dispatch<SetStateAction<T[]>>
+  ) => Array.from(new Set([...values, ...selected, ...excluded])).map(value => ({
+    label: label(value), selected: selected.includes(value), excluded: excluded.includes(value),
+    toggle: (negative: boolean) => {
+      setSelected(prev => negative || prev.includes(value) ? prev.filter(item => item !== value) : [...prev, value]);
+      setExcluded(prev => !negative || prev.includes(value) ? prev.filter(item => item !== value) : [...prev, value]);
+    },
+  }));
+  const mobileGroups = mobile ? [
+    { title: 'Instruments', icon: <SidebarIcon name="instruments"/>, options: filterChoices(instrumentOptions, displayTag, selectedInstruments, setSelectedInstruments, excludedInstruments, setExcludedInstruments) },
+    { title: 'Vibes', icon: <SidebarIcon name="vibes"/>, options: filterChoices(vibeOptions, displayTag, selectedVibes, setSelectedVibes, excludedVibes, setExcludedVibes) },
+    { title: adminName + '’s rating', icon: <SidebarIcon name="rating"/>, includeOnly: true, options: filterChoices(adamRatingOptions, ratingFilterLabel, selectedAdamRatings, setSelectedAdamRatings, excludedAdamRatings, setExcludedAdamRatings) },
+    { title: 'Finish', icon: <SidebarIcon name="finish"/>, includeOnly: true, options: filterChoices(finishOptions, displayTag, selectedFinishes, setSelectedFinishes, excludedFinishes, setExcludedFinishes) },
+    { title: 'Year', icon: <SidebarIcon name="years"/>, options: filterChoices(yearOptions, year => String(year || 'Unknown'), selectedYears, setSelectedYears, excludedYears, setExcludedYears) },
+    ...(canManage ? [{ title: 'Interactions', icon: <SidebarIcon name="interactions"/>, options: filterChoices(interactionUsers.map(user => user.id), interactionUserName, selectedInteractionUsers, setSelectedInteractionUsers, excludedInteractionUsers, setExcludedInteractionUsers) }] : []),
+  ] : [];
+  const quickFilters = [
+    { label: 'Liked only', selected: likedOnly, excluded: false, toggle: () => setLikedOnly(!likedOnly) },
+    ...(canManage ? [{ label: 'Untagged', selected: untaggedOnly, excluded: false, toggle: () => setUntaggedOnly(!untaggedOnly) }] : []),
+  ];
+  const tagInputs = (
+    <div className="space-y-3">
+      <div className="relative flex min-h-14 items-center gap-3 rounded-xl border border-border/55 bg-[#131a1f]/86 px-4 shadow-[inset_0_1px_rgba(255,255,255,0.03)]">
+        <SidebarIcon name="plus" />
+        <input
+          type="text"
+          value={newInstrument}
+          onChange={(e) => setNewInstrument(e.target.value)}
+          placeholder="Add instrument"
+          className="min-w-0 flex-1 bg-transparent py-3 text-sm font-medium text-foreground outline-none placeholder:text-muted-foreground"
+          onKeyDown={(e) => e.key === 'Enter' && addInstrument()}
+        />
+        <button
+          type="button"
+          onClick={addInstrument}
+          className="rounded border border-border/45 px-2 py-1 text-xs text-muted-foreground transition hover:border-accent/45 hover:text-foreground"
+        >
+          Add
+        </button>
+        <SidebarIcon name="instruments" />
+      </div>
+      <div className="relative flex min-h-14 items-center gap-3 rounded-xl border border-border/55 bg-[#131a1f]/86 px-4 shadow-[inset_0_1px_rgba(255,255,255,0.03)]">
+        <SidebarIcon name="plus" />
+        <input
+          type="text"
+          value={newVibe}
+          onChange={(e) => setNewVibe(e.target.value)}
+          placeholder="Add vibe"
+          className="min-w-0 flex-1 bg-transparent py-3 text-sm font-medium text-foreground outline-none placeholder:text-muted-foreground"
+          onKeyDown={(e) => e.key === 'Enter' && addVibe()}
+        />
+        <button
+          type="button"
+          onClick={addVibe}
+          className="rounded border border-border/45 px-2 py-1 text-xs text-muted-foreground transition hover:border-accent/45 hover:text-foreground"
+        >
+          Add
+        </button>
+        <SidebarIcon name="vibes" />
+      </div>
+    </div>
+  );
   return (
     <div className={theme.theme} style={archivePaletteStyle(collectionId ? selectedCollection?.palette : currentArchive?.palette)}>
     <div className="archive-shell min-h-screen text-foreground">
       {sessionError && <div role="alert">{sessionError} <button onClick={() => window.location.reload()}>Reload</button></div>}
       {loadError && <div role="alert">Library could not be loaded. <button onClick={() => window.location.reload()}>Retry</button></div>}
-      <header className="mx-auto grid h-auto max-w-[1800px] grid-cols-1 items-center gap-3 border-b border-border/40 px-3 py-3 sm:grid-cols-[1fr_auto_1fr] sm:px-4">
-        <div className="hidden sm:block" />
+      <header className="mobile-archive-header mx-auto grid h-auto max-w-[1800px] grid-cols-1 items-center gap-3 border-b border-border/40 px-3 py-3 sm:grid-cols-[1fr_auto_1fr] sm:px-4">
+        <div className="hidden md:block" />
         <div className="flex items-center justify-center gap-3">
           <svg className="h-8 w-16 text-accent drop-shadow-[0_0_10px_rgba(54,128,233,0.55)]" viewBox="0 0 120 44" aria-hidden="true">
             <path d="M4 22h11l5-9 6 18 7-28 8 38 8-26 6 11 5-16 5 30 8-36 7 27 6-14 5 5h24" fill="none" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="3" />
@@ -3599,6 +3539,16 @@ export default function Library({ collectionId }: { collectionId?: string }) {
           </svg>
           <ArchiveSwitcher canCreate={!currentUser?.archiveScopeId} userId={currentUser?.id} people={accountUsers} onResolve={resolveArchive}/>
         </div>
+        {mobile ? <div className="flex shrink-0 items-center">
+          {canManage && <Link className="grid size-11 place-items-center" aria-label="Upload" href={currentArchive ? `/upload?archive=${encodeURIComponent(currentArchive.id)}` : '/upload'}><MobileIcon name="plus" /></Link>}
+          {currentUser && <button className="grid size-11 place-items-center" aria-label="Account" onClick={() => setMobileMenu('account')}>
+            <span className={mobileStyles.avatar}>{initials(currentUser.name)}</span>
+          </button>}
+          {mobileMenu === 'account' && <Sheet title={currentUser?.name || 'Account'} onClose={() => setMobileMenu(null)}>
+            {canOpenManage && <Link href={currentArchive ? `/manage?archive=${encodeURIComponent(currentArchive.id)}` : '/manage'}>Manage</Link>}
+            <button onClick={() => void logout()}>Log out</button>
+          </Sheet>}
+        </div> : (
         <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-end">
           <div className="flex flex-wrap justify-center gap-2 sm:justify-end">
             {currentUser && (
@@ -3630,10 +3580,27 @@ export default function Library({ collectionId }: { collectionId?: string }) {
             )}
           </div>
         </div>
+        )}
       </header>
-      <div className="mx-auto flex max-w-[1800px] flex-col gap-4 p-3 pb-56 sm:p-4 sm:pb-56 md:flex-row">
+      <div className="mx-auto flex max-w-[1800px] flex-col gap-2 md:gap-4 p-3 pb-56 sm:p-4 sm:pb-56 md:flex-row">
+        {mobile && <>
+          <nav className={mobileStyles.nav} aria-label="Archive">
+            {collectionId ? <Link href="/"><MobileIcon name="library"/>Library</Link> :
+              <button aria-pressed={mobilePane === 'library'} onClick={() => { setMobilePane('library'); setShowActivity(false); }}><MobileIcon name="library"/>Library</button>}
+            <button aria-pressed={mobilePane === 'collections'} onClick={() => {
+              setMobilePane(mobilePane === 'collections' ? 'library' : 'collections'); setShowActivity(false);
+            }}><MobileIcon name="collections"/>Collections</button>
+            {!collectionId && canViewActivity && <button aria-pressed={mobilePane === 'activity'} onClick={() => {
+              setPaneMode('activity'); setShowActivity(mobilePane !== 'activity'); setMobilePane(mobilePane === 'activity' ? 'library' : 'activity');
+            }}><MobileIcon name="activity"/>Activity</button>}
+            {!collectionId && currentUser && <button aria-pressed={mobilePane === 'inbox'} onClick={() => {
+              setPaneMode('inbox'); setShowActivity(false); setShowInbox(true); setMobilePane(mobilePane === 'inbox' ? 'library' : 'inbox');
+            }}><MobileIcon name="inbox"/>Inbox{unreadInboxCount > 0 && <small>{unreadInboxCount}</small>}</button>}
+          </nav>
+          {mobilePane === 'collections' && <CollectionsPanel expanded collections={accessibleCollections} selectedId={collectionId} loading={collectionsLoading} error={collectionsError}/>}
+        </>}
         <LibrarySidebar playerVisible={Boolean(activeTrack)} collapsed={sidebarCollapsed} activeFilterCount={activeFilterCount} onToggle={() => setSidebarCollapsed(previous => !previous)}>
-          <div className="mb-4 grid grid-cols-[minmax(0,3fr)_minmax(0,1fr)] gap-2 md:block">
+          <div className="md:mb-4 grid grid-cols-[minmax(0,1fr)_3rem] gap-2 md:block">
             <div className="relative min-w-0">
               <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2">
                 <SidebarIcon name="search" />
@@ -3643,46 +3610,33 @@ export default function Library({ collectionId }: { collectionId?: string }) {
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder="Search songs"
-                aria-label="Search songs"
-                className="h-12 w-full rounded-xl border border-border/55 bg-[#131a1f]/86 pl-12 pr-3 text-sm font-medium text-foreground outline-none placeholder:text-muted-foreground/70 shadow-[inset_0_1px_rgba(255,255,255,0.03)] focus:border-accent/55 md:pr-28"
+                aria-label="Search songs" aria-describedby="library-search-help"
+                className="h-12 w-full rounded-xl border border-border/55 bg-[#131a1f]/86 pl-12 pr-3 text-sm font-medium text-foreground outline-none placeholder:text-muted-foreground/70 shadow-[inset_0_1px_rgba(255,255,255,0.03)] focus:border-accent/55"
               />
-              <label className="absolute right-3 top-1/2 hidden -translate-y-1/2 cursor-pointer items-center gap-1.5 text-[11px] font-medium text-muted-foreground/70 transition hover:text-muted-foreground md:flex" title="Include notes in search">
-                <input
-                  type="checkbox"
-                  checked={searchNotes}
-                  onChange={(event) => setSearchNotes(event.target.checked)}
-                  className="h-3.5 w-3.5 rounded accent-accent"
-                />
-                Include Notes
-              </label>
+              <span className="sr-only" id="library-search-help">Search song names, notes and comments</span>
             </div>
             <button
               type="button"
               onClick={() => setShowMobileFilters(prev => !prev)}
-              className={`flex h-12 min-w-0 items-center justify-center gap-2 rounded-xl border border-border/55 bg-[#131a1f]/86 shadow-[inset_0_1px_rgba(255,255,255,0.03)] transition hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:hidden ${showMobileFilters ? 'text-foreground' : 'text-muted-foreground'}`}
-              aria-label={`Filters${activeFilterCount > 0 ? ` (${activeFilterCount} active)` : ''}`}
+              className={`relative flex h-12 min-w-0 items-center justify-center gap-2 rounded-xl border border-border/55 bg-[#131a1f]/86 shadow-[inset_0_1px_rgba(255,255,255,0.03)] transition hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent md:hidden ${showMobileFilters ? 'text-foreground' : 'text-muted-foreground'}`}
+              aria-label={`Filters${mobileFilterCount > 0 ? ` (${mobileFilterCount} active)` : ''}`}
               aria-expanded={showMobileFilters}
-              aria-controls="library-filters"
+              aria-controls={showMobileFilters ? 'library-filters' : undefined}
             >
-              <svg className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M4 5h16l-6 7v6l-4 2v-8L4 5Z" />
-              </svg>
-              {activeFilterCount > 0 && (
-                <span className="text-xs font-medium leading-none text-muted-foreground/70">{activeFilterCount}</span>
-              )}
+              <MobileIcon name="filters" />
+              {mobileFilterCount > 0 && <span className="absolute -right-1 -top-1 rounded-full bg-accent px-1.5 text-xs text-white">{mobileFilterCount}</span>}
             </button>
           </div>
+          {mobile ? (
+            <MobileFilters open={showMobileFilters} count={filteredFiles.length} groups={mobileGroups} quick={quickFilters} clear={clearFilters}>
+              <details className="border-t border-border px-3 py-3 text-sm">
+                <summary className="cursor-pointer text-muted-foreground">Add instrument or vibe</summary>
+                {tagInputs}
+              </details>
+            </MobileFilters>
+          ) : <>
           <CollectionsPanel collections={accessibleCollections} selectedId={collectionId} loading={collectionsLoading} error={collectionsError}/>
-          <div id="library-filters" className={`${showMobileFilters ? 'block' : 'hidden'} rounded border border-border/60 bg-[#10181e]/95 p-3 pb-6 shadow-2xl shadow-black/20 md:block md:rounded-none md:border-0 md:bg-transparent md:p-0 md:shadow-none`}>
-          <label className="mb-3 flex min-h-11 cursor-pointer items-center gap-2 px-2 text-sm text-muted-foreground md:hidden">
-            <input
-              type="checkbox"
-              checked={searchNotes}
-              onChange={(event) => setSearchNotes(event.target.checked)}
-              className="h-4 w-4 accent-accent"
-            />
-            Include notes in search
-          </label>
+          <div id="library-filters">
           <div className="rounded-t-xl border border-b-0 border-border/55 bg-[#131a1f]/86 p-0 shadow-[inset_0_1px_rgba(255,255,255,0.03)]">
             <button
               type="button"
@@ -4007,55 +3961,19 @@ export default function Library({ collectionId }: { collectionId?: string }) {
               </label>
             )}
           </div>
-          <div className="space-y-3">
-            <div className="relative flex min-h-14 items-center gap-3 rounded-xl border border-border/55 bg-[#131a1f]/86 px-4 shadow-[inset_0_1px_rgba(255,255,255,0.03)]">
-              <SidebarIcon name="plus" />
-              <input
-                type="text"
-                value={newInstrument}
-                onChange={(e) => setNewInstrument(e.target.value)}
-                placeholder="Add instrument"
-                className="min-w-0 flex-1 bg-transparent py-3 text-sm font-medium text-foreground outline-none placeholder:text-muted-foreground"
-                onKeyDown={(e) => e.key === 'Enter' && addInstrument()}
-              />
-              <button
-                type="button"
-                onClick={addInstrument}
-                className="rounded border border-border/45 px-2 py-1 text-xs text-muted-foreground transition hover:border-accent/45 hover:text-foreground"
-              >
-                Add
-              </button>
-              <SidebarIcon name="instruments" />
-            </div>
-            <div className="relative flex min-h-14 items-center gap-3 rounded-xl border border-border/55 bg-[#131a1f]/86 px-4 shadow-[inset_0_1px_rgba(255,255,255,0.03)]">
-              <SidebarIcon name="plus" />
-              <input
-                type="text"
-                value={newVibe}
-                onChange={(e) => setNewVibe(e.target.value)}
-                placeholder="Add vibe"
-                className="min-w-0 flex-1 bg-transparent py-3 text-sm font-medium text-foreground outline-none placeholder:text-muted-foreground"
-                onKeyDown={(e) => e.key === 'Enter' && addVibe()}
-              />
-              <button
-                type="button"
-                onClick={addVibe}
-                className="rounded border border-border/45 px-2 py-1 text-xs text-muted-foreground transition hover:border-accent/45 hover:text-foreground"
-              >
-                Add
-              </button>
-              <SidebarIcon name="vibes" />
-            </div>
+          {tagInputs}
           </div>
-          </div>
+          </>}
         </LibrarySidebar>
         <div className={`min-w-0 flex-1 ${sidebarCollapsed ? '' : 'md:pl-4'}`}>
           {collectionId && <CollectionHeader id={collectionId} value={selectedCollection} user={currentUser} people={accountUsers} onChange={onCollectionChange}/>}
-          {!collectionId && currentUser && <div className="mb-4 rounded border border-border/60 bg-muted/25 p-3">
+          {!collectionId && currentUser && (!mobile || mobilePane === 'inbox' || mobilePane === 'activity') && <div className="mb-4 rounded border border-border/60 bg-muted/25 p-3">
+            {!mobile && (
             <div className="mb-3 flex items-center gap-1" role="group" aria-label={canViewActivity ? "Activity and inbox" : "Inbox"}>
               {canViewActivity && <button type="button" aria-pressed={visiblePane === 'activity'} onClick={() => setPaneMode('activity')} className={`rounded px-3 py-1 text-xs ${paneMode === 'activity' ? 'bg-accent/15 text-accent' : 'text-muted-foreground'}`}>Activity</button>}
               <button type="button" aria-pressed={visiblePane === 'inbox'} onClick={() => { setPaneMode('inbox'); setShowActivity(false); }} className={`rounded px-3 py-1 text-xs ${visiblePane === 'inbox' ? 'bg-accent/15 text-accent' : 'text-muted-foreground'}`}>Inbox{unreadInboxCount ? ` · ${unreadInboxCount}` : ''}</button>
             </div>
+            )}
           {!collectionId && currentUser && visiblePane === 'inbox' && (
             <div>
               <button
@@ -4192,7 +4110,20 @@ export default function Library({ collectionId }: { collectionId?: string }) {
           )}
           </div>}
           {!collectionId && currentArchive === null && <p className="mb-4 text-sm text-muted-foreground">Create your archive from the menu above to start uploading, or open a shared collection.</p>}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-md border border-b-0 border-border/65 bg-[#13191e]/95 px-3 py-2 shadow-sm shadow-black/10">
+          <div className="mobile-sort flex flex-wrap items-center justify-between gap-3 rounded-t-md border border-b-0 border-border/65 bg-[#13191e]/95 px-3 py-2 shadow-sm shadow-black/10">
+            {mobile ? <>
+              <strong className="mr-auto text-base">Songs <span className="font-normal text-muted-foreground">{filteredFiles.length}</span></strong>
+              <button className={`grid size-11 place-items-center ${randomTrackIds ? 'text-accent' : 'text-muted-foreground'}`} aria-label="Random songs" onClick={() => setMobileMenu('random')}>
+                <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8} d="M16 3h5v5M4 20l7-7m3-3 7-7M21 16v5h-5M15 15l6 6M4 4l5 5" />
+                </svg>
+              </button>
+              {mobileMenu === 'random' && <Sheet title="Random songs" onClose={() => setMobileMenu(null)}>
+                <label className="flex min-h-11 items-center gap-3"><input type="checkbox" checked={randomIncludeVoiceMemos} onChange={event => setVoiceMemosIncluded(event.target.checked)}/>Include voice memos</label>
+                <button onClick={() => { setMobilePane('library'); setShowActivity(false); pickRandomTracks(); setMobileMenu(null); }}>Shuffle songs</button>
+                {randomTrackIds && <button onClick={() => { setRandomTrackIds(null); setMobileMenu(null); }}>Show all songs</button>}
+              </Sheet>}
+            </> : (
             <div className="inline-flex flex-wrap overflow-hidden rounded border border-border/65 bg-background/40">
               <button
                 type="button"
@@ -4227,6 +4158,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
                 </button>
               )}
             </div>
+            )}
             <div className="flex flex-1 flex-wrap items-center justify-end gap-2 sm:flex-none">
               <label className="text-sm text-muted-foreground">Sort by:</label>
               <select aria-label="Sort songs by"
@@ -4257,7 +4189,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
               </button>
             </div>
           </div>
-          <div className="overflow-visible rounded-b-md border border-border/65 bg-[#0b0f14]/92 shadow-2xl shadow-black/20">
+          <div className="mobile-feed overflow-visible rounded-b-md border border-border/65 bg-[#0b0f14]/92 shadow-2xl shadow-black/20">
             {!collectionId && currentArchive && libraryLoaded && files.length === 0 && !loadError && <p className="px-5 py-10 text-sm text-muted-foreground">No recordings in this archive yet.{canManage && <> <Link className="text-accent hover:underline" href={`/upload?archive=${encodeURIComponent(currentArchive.id)}`}>Upload your first recording</Link>.</>}</p>}
             {collectionId && selectedCollection && libraryLoaded && files.length === 0 && !loadError && <p className="px-5 py-10 text-sm text-muted-foreground">{selectedCollection.canEdit ? 'No songs yet. Add songs to start this collection.' : 'No songs in this collection yet.'}</p>}
             {!libraryLoaded && !loadError && (currentArchive || selectedCollection) && <p role="status" className="p-5 text-sm text-muted-foreground">Loading recordings…</p>}
@@ -4265,14 +4197,8 @@ export default function Library({ collectionId }: { collectionId?: string }) {
               <div role="status" className="px-5 py-10 text-center text-sm text-muted-foreground">
                 <p>No recordings match the current filters.</p>
                 <button type="button" className="mt-3 rounded border border-border px-4 py-2 text-accent" onClick={() => {
-                  setSearchQuery(''); setRandomTrackIds(null); setShowActivity(false);
-                  setLikedOnly(false); setUntaggedOnly(false);
-                  setSelectedInstruments([]); setExcludedInstruments([]);
-                  setSelectedVibes([]); setExcludedVibes([]);
-                  setSelectedYears([]); setExcludedYears([]);
-                  setSelectedFinishes([]); setExcludedFinishes([]);
-                  setSelectedAdamRatings([]); setExcludedAdamRatings([]);
-                  setSelectedInteractionUsers([]); setExcludedInteractionUsers([]);
+                  setSearchQuery(''); setRandomTrackIds(null); setShowActivity(false); setMobilePane('library');
+                  clearFilters();
                 }}>Show all recordings</button>
               </div>
             )}
@@ -4296,6 +4222,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
                 >
                   {selectedCollection && <PlaylistControls collection={selectedCollection} songIds={[file.id, ...(file.uploads || []).map(upload => upload.id)]} onChange={onCollectionChange}/>}
                   <AudioCard
+                    mobile={mobile}
                     file={file}
                     setFiles={setFiles}
                     isActive={Boolean(activeTrack && getProjectId(activeTrack) === file.id)}

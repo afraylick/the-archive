@@ -67,3 +67,4 @@
 .playlistControls button { padding: 4px 9px; border: 1px solid var(--archive-edge, #303d50); border-radius: 4px; font-size: 11px; color: var(--archive-secondary, #9db1cb); cursor: pointer; }
 .playlistControls button:disabled { opacity: .3; cursor: default; }
 @media (max-width: 640px) { .settingsFields { grid-template-columns: 1fr; } .titleRow { padding: 18px 0; } .composer, .chatHeading { padding: 13px; } .messages { padding-inline: 13px; } .header button { min-height: 36px; } .header input:not([type=checkbox]), .header textarea, .panel input, .panel select, .header select { font-size: 16px; } .header button.danger { margin-left: 0; } }
+.panel summary[hidden] { display: none; }

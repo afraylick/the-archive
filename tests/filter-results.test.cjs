@@ -59,3 +59,19 @@ test('deleted songs disappear and newly matching songs are added without duplica
   assert.deepEqual(results.ids, ['kept', 'new']);
   assert.strictEqual(reconcileFilterResults(results, 'liked', ['kept', 'new'], available), results);
 });
+
+const { matchesRecording } = require('../lib/library-search.ts');
+
+test('library search includes notes and comments on original and alternate takes', () => {
+  const song = {
+    name: 'Home',
+    notes: 'Quieter intro',
+    comments: [{ text: 'Try more BASS' }],
+    uploads: [{ name: 'Demo', notes: 'New piano', comments: [{ text: 'Trim the ending' }] }],
+  };
+  for (const query of ['', 'home', 'quieter', 'bass', 'piano', 'ending']) {
+    assert.equal(matchesRecording(song, query), true, query);
+  }
+  assert.equal(matchesRecording({ name: 'Other' }, 'bass'), false);
+  assert.equal(matchesRecording(song, 'unrelated'), false);
+});

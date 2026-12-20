@@ -16,15 +16,15 @@ const jsonRequest = async (url: string, method = 'GET', body?: unknown) => {
   return data;
 };
 
-export function CollectionsPanel({ collections, selectedId, loading, error }: { collections: CollectionView[]; selectedId?: string; loading: boolean; error: string }) {
+export function CollectionsPanel({ collections, selectedId, loading, error, expanded }: { expanded?: boolean; collections: CollectionView[]; selectedId?: string; loading: boolean; error: string }) {
   const router = useRouter();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [visibility, setVisibility] = useState('private');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
-  return <details className={s.panel}>
-    <summary><span aria-hidden="true">♫</span><span>Collections</span><small>{collections.length}</small><span className={s.chevron} aria-hidden="true">⌄</span></summary>
+  return <details className={s.panel} open={expanded}>
+    <summary hidden={expanded}><span aria-hidden="true">♫</span><span>Collections</span><small>{collections.length}</small><span className={s.chevron} aria-hidden="true">⌄</span></summary>
     <nav aria-label="Collections" className={s.collectionList}>
       {selectedId && <Link href="/" className={s.libraryLink}>← All songs</Link>}
       {loading && <p className={s.hint}>Loading collections…</p>}

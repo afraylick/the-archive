@@ -86,3 +86,29 @@
 .theme :global([class*="text-[#3680e9]"]) { color: var(--accent); }
 .theme :global([class*="text-[#7fa6c9]"]) { color: var(--archive-accent-light, #87b5fc); }
 @media (max-width: 640px) { .theme :global(.archive-shell) { background: var(--background); } }
+
+@media (width < 48rem) {
+  .theme :global(.mobile-archive-header) { display: flex; justify-content: space-between; gap: 4px; padding: 10px 12px 4px 16px; border: 0; }
+  .theme :global(.mobile-archive-header > div:nth-child(2)) { min-width: 0; gap: 7px; }
+  .theme :global(.mobile-archive-header > div > svg) { width: 36px; flex: none; }
+  .theme :global(.archive-switcher) { min-width: 0; }
+  .theme :global(.archive-switcher summary) { font-size: 19px; letter-spacing: -.025em; font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .theme :global(.archive-menu) { left: -43px; transform: none; }
+  .theme :global(.mobile-sort), .theme :global(.mobile-feed) { background: none; box-shadow: none; padding: 0; border: 0; }
+  .theme :global(.mobile-sort) { gap: 2px; flex-wrap: nowrap; }
+  .theme :global(.mobile-sort > div) { flex: none; gap: 0; max-width: 55%; flex-wrap: nowrap; }
+  .theme :global(.mobile-sort > div > label) { display: none; }
+  .theme :global(.mobile-sort select), .theme :global(.mobile-sort > button), .theme :global(.mobile-sort > div > button) { background: transparent; border: none; font-size: 13px; color: var(--muted-foreground); min-width: 0; padding: 0 4px; min-height: 44px; }
+  .theme :global(.mobile-sort > button), .theme :global(.mobile-sort > div > button) { min-width: 36px; font-size: 17px; }
+  .theme :global(.mobile-sort select) { max-width: 100%; text-overflow: ellipsis; }
+  .theme :global(.mobile-sort option) { background: var(--archive-menu); }
+  .theme .songRow ~ .songRow { margin-top: 13px; }
+  .theme :global(.audio-card) {
+    border: 1px solid var(--border); border-radius: 11px; padding: 15px 15px 5px;
+    background: linear-gradient(120deg,var(--archive-pane),var(--archive-pane-deep));
+    contain-intrinsic-block-size: auto 15rem;
+  }
+  .theme :global(.audio-card:has(dialog[open])), .theme :global(.audio-card:has([aria-label^="Choose a version"][aria-expanded=true])) { content-visibility: visible; }
+  .theme :global(.audio-card [class*="md:bg-[#0b0f14]/25"]) { background: transparent; }
+  .theme :global(.audio-card textarea) { font-size: 16px; }
+}
