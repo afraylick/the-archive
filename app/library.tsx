@@ -1504,6 +1504,7 @@ const AudioCard = memo(function AudioCard({
     </div>
   );
 
+  const TagContainer = canEdit ? 'button' : 'div';
   const average = mobile && canRateAsOwner && otherUserRatings.length
     ? otherUserRatings.reduce((sum, entry) => sum + entry.rating, 0) / otherUserRatings.length
     : 0;
@@ -1852,10 +1853,16 @@ const AudioCard = memo(function AudioCard({
 
           {mobile ? <>
             <div className={mobileStyles.metadata}>
-              <button className={mobileStyles.tags} disabled={!canEdit} aria-label={canEdit ? 'Edit tags' : 'Tags'} onClick={() => setMobileSheet('tags')}>
-                {[...instruments, ...vibes].map((tag, i) => <span key={i}>{displayTag(tag)}</span>)}
+              <TagContainer className={mobileStyles.tags} aria-label={canEdit ? 'Edit tags' : undefined}
+                onClick={canEdit ? () => setMobileSheet('tags') : undefined}>
+                {instruments.length > 0 && <span className={mobileStyles.tagRow} key={file.id + '-instruments'}>
+                  {instruments.map(tag => <span key={tag}>{displayTag(tag)}</span>)}
+                </span>}
+                {vibes.length > 0 && <span className={mobileStyles.tagRow} key={file.id + '-vibes'}>
+                  {vibes.map(tag => <span key={tag}>{displayTag(tag)}</span>)}
+                </span>}
                 {!instruments.length && !vibes.length && canEdit && '+ Add tags'}
-              </button>
+              </TagContainer>
               <div className={mobileStyles.owner} title={`${adminName} · ${adamRating || 'Unrated'}`}>
                 {ratingStars(adamRating, true, canRateAsOwner)}
                 <span className={mobileStyles.avatar} aria-label={adminName}>{initials(adminName)}</span>
