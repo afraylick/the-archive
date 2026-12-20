@@ -25,7 +25,7 @@ export function LibrarySidebar({ children, playerVisible, collapsed, activeFilte
   useEffect(() => () => clearTimeout(idle.current), []);
   return <div className={s.shell} data-collapsed={collapsed}>
     <LibrarySidebarToggle collapsed={collapsed} activeFilterCount={activeFilterCount} onToggle={onToggle} />
-    <div id="library-sidebar" className={`${s.sidebar} w-full md:max-h-[calc(100dvh-2rem)] md:overflow-y-auto md:pr-3 ${playerVisible ? 'md:pb-44' : 'md:pb-2'}`} onScroll={event => {
+    <div id="library-sidebar" className={`${s.sidebar} w-full md:max-h-[calc(100dvh-2rem)] md:overflow-y-auto md:pr-3 ${playerVisible ? 'md:pb-52' : 'md:pb-2'}`} onScroll={event => {
     const sidebar = event.currentTarget;
     sidebar.dataset.scrolling = 'true';
     clearTimeout(idle.current);

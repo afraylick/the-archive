@@ -1,4 +1,5 @@
 'use client';
+import { MiniPlayer, modes, type EndMode } from './mini-player';
 import theme from './library-theme.module.css';
 import { LibrarySidebar } from './library-sidebar';
 import { archivePaletteStyle } from '@/lib/archive-palettes';
@@ -134,11 +135,15 @@ interface InboxMessage {
   unavailable?: boolean;
 }
 
-type EndMode = 'repeat' | 'next' | 'stop';
 type SortBy = 'playlist' | 'random' | 'name' | 'date' | 'uploadDate' | 'adamsRatingRandom' | 'adamsRating' | 'userRating';
 type FilterCategory = 'instruments' | 'vibes' | 'interactions' | 'finish' | 'years' | 'adamsRatings';
 type FilterMode = 'none' | 'include' | 'exclude';
 type FilterValue = string | number;
+
+function applyPlayerVolume(player: WaveSurfer, volume: number) {
+  player.setVolume(volume);
+  player.setMuted(volume === 0);
+}
 
 interface PlayerRegistryEntry {
   cardElement: HTMLDivElement;
@@ -2600,9 +2605,10 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   const [randomTrackIds, setRandomTrackIds] = useState<string[] | null>(null);
   const [activeTrack, setActiveTrack] = useState<AudioFile | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [miniDuration, setMiniDuration] = useState(0);
   const [progress, setProgress] = useState(0);
   const [miniVolume, setMiniVolume] = useState(1);
-  const [endMode, setEndMode] = useState<EndMode>(collectionId ? 'next' : 'stop');
+  const [endMode, setEndMode] = useState<EndMode>('next');
   const [renderWindow, setRenderWindow] = useState({ key: '', limit: INITIAL_RENDER_LIMIT });
   const [activityTargetTrackId, setActivityTargetTrackId] = useState<string | null>(null);
   const urlTargetTrackId = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('track');
@@ -2611,8 +2617,9 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   const activeTrackIdRef = useRef<string | null>(null);
   const activeCardElementRef = useRef<HTMLDivElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
-  const endModeRef = useRef<EndMode>(collectionId ? 'next' : 'stop');
+  const endModeRef = useRef<EndMode>('next');
   const miniVolumeRef = useRef(1);
+  const lastAudibleVolume = useRef(1);
   const lastMediaSessionPositionSyncRef = useRef(0);
   const playerRegistryRef = useRef<Map<string, PlayerRegistryEntry>>(new Map());
   const renderedFilesRef = useRef<AudioFile[]>([]);
@@ -3143,6 +3150,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
       const currentTime = ws.getCurrentTime();
       const hidden = document.hidden;
       if (!hidden) {
+        setMiniDuration(duration);
         setProgress(duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0);
         setIsPlaying(ws.isPlaying());
       }
@@ -3171,19 +3179,11 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   }, [activeTrack]);
 
   useEffect(() => {
-    endModeRef.current = endMode;
-  }, [endMode]);
-
-  useEffect(() => {
-    miniVolumeRef.current = miniVolume;
-  }, [miniVolume]);
-
-  useEffect(() => {
     renderedFilesRef.current = renderedFiles;
   }, [renderedFiles]);
 
   const playRegisteredPlayer = useCallback((player: PlayerRegistryEntry, shouldScroll = true) => {
-    player.wavesurfer.setVolume(miniVolumeRef.current);
+    applyPlayerVolume(player.wavesurfer, miniVolumeRef.current);
     void playSafely(player.wavesurfer);
     if (shouldScroll && !document.hidden) {
       player.cardElement.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -3204,10 +3204,14 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     if (activeWaveSurferRef.current && activeWaveSurferRef.current !== wavesurfer) {
       activeWaveSurferRef.current.pause();
     }
-    wavesurfer.setVolume(miniVolumeRef.current);
+    applyPlayerVolume(wavesurfer, miniVolumeRef.current);
     activeWaveSurferRef.current = wavesurfer;
     activeTrackIdRef.current = file.id;
     activeCardElementRef.current = _cardElement;
+    pendingPlaybackTrackIdRef.current = null;
+    const duration = getWaveSurferPlayableDuration(wavesurfer);
+    setMiniDuration(duration);
+    setProgress(duration ? Math.min(100, wavesurfer.getCurrentTime() / duration * 100) : 0);
     setActiveTrack(file);
     setIsPlaying(true);
   }, []);
@@ -3219,12 +3223,14 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   }, []);
 
   const handleCardStop = useCallback((file: AudioFile, wavesurfer: WaveSurfer) => {
-    if (endModeRef.current === 'repeat' && activeTrackIdRef.current === file.id && activeWaveSurferRef.current === wavesurfer) {
+    if (activeTrackIdRef.current !== file.id || activeWaveSurferRef.current !== wavesurfer) return;
+
+    if (endModeRef.current === 'repeat') {
       playSafely(wavesurfer);
       return;
     }
 
-    if (endModeRef.current === 'next' && activeTrackIdRef.current === file.id && activeWaveSurferRef.current === wavesurfer) {
+    if (endModeRef.current === 'next') {
       const currentList = renderedFilesRef.current;
       const currentIndex = currentList.findIndex(track => track.id === getProjectId(file));
       const nextTrack = currentIndex >= 0 ? currentList[currentIndex + 1] : undefined;
@@ -3241,14 +3247,8 @@ export default function Library({ collectionId }: { collectionId?: string }) {
       }
     }
 
-    if (activeTrackIdRef.current === file.id && activeWaveSurferRef.current === wavesurfer) {
-      activeWaveSurferRef.current = null;
-      activeTrackIdRef.current = null;
-      activeCardElementRef.current = null;
-      setActiveTrack(null);
-      setIsPlaying(false);
-      setProgress(0);
-    }
+    setIsPlaying(false);
+    setProgress(100);
   }, [playRegisteredPlayer]);
 
   const clearActivePlayer = useCallback((file: AudioFile, wavesurfer: WaveSurfer) => {
@@ -3282,14 +3282,15 @@ export default function Library({ collectionId }: { collectionId?: string }) {
     }
   }, []);
 
-  const seekMiniPlayer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+  const seekMiniPlayer = useCallback((fraction: number) => {
     const wavesurfer = activeWaveSurferRef.current;
     if (!wavesurfer) return;
 
-    const rect = event.currentTarget.getBoundingClientRect();
-    const progress = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+    const progress = Math.min(1, Math.max(0, fraction));
     const fallback = activeTrack && hasCachedWaveform(activeTrack) ? activeTrack.waveformDuration || 0 : 0;
-    if (wavesurfer.isPlaying()) void seekAndPlay(wavesurfer, progress, fallback);
+    // At the endpoint, let the media finish event apply the selected mode.
+    // Calling play() after seeking to the end would restart the track.
+    if (progress < 1 && wavesurfer.isPlaying()) void seekAndPlay(wavesurfer, progress, fallback);
     else seekWaveSurferToProgress(wavesurfer, progress, fallback);
     setProgress(progress * 100);
   }, [activeTrack]);
@@ -3371,10 +3372,11 @@ export default function Library({ collectionId }: { collectionId?: string }) {
 
   const updateMiniVolume = useCallback((value: number) => {
     const nextVolume = Math.min(1, Math.max(0, value));
+    if (nextVolume > 0) lastAudibleVolume.current = nextVolume;
     miniVolumeRef.current = nextVolume;
     setMiniVolume(nextVolume);
     try {
-      activeWaveSurferRef.current?.setVolume(nextVolume);
+      if (activeWaveSurferRef.current) applyPlayerVolume(activeWaveSurferRef.current, nextVolume);
     } catch (error) {
       console.error('Failed to update mini-player volume', error);
     }
@@ -3578,18 +3580,10 @@ export default function Library({ collectionId }: { collectionId?: string }) {
   };
 
   const cycleEndMode = () => {
-    setEndMode(prev => {
-      if (prev === 'stop') return 'next';
-      if (prev === 'next') return 'repeat';
-      return 'stop';
-    });
+    const next = modes[endModeRef.current].next;
+    endModeRef.current = next;
+    setEndMode(next);
   };
-
-  const endModeLabel = {
-    stop: 'Stop at end',
-    next: 'Continue to next song',
-    repeat: 'Repeat song',
-  }[endMode];
 
   return (
     <div className={theme.theme} style={archivePaletteStyle(collectionId ? selectedCollection?.palette : currentArchive?.palette)}>
@@ -3637,7 +3631,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
           </div>
         </div>
       </header>
-      <div className="mx-auto flex max-w-[1800px] flex-col gap-4 p-3 pb-56 sm:p-4 sm:pb-36 md:flex-row">
+      <div className="mx-auto flex max-w-[1800px] flex-col gap-4 p-3 pb-56 sm:p-4 sm:pb-56 md:flex-row">
         <LibrarySidebar playerVisible={Boolean(activeTrack)} collapsed={sidebarCollapsed} activeFilterCount={activeFilterCount} onToggle={() => setSidebarCollapsed(previous => !previous)}>
           <div className="mb-4 grid grid-cols-[minmax(0,3fr)_minmax(0,1fr)] gap-2 md:block">
             <div className="relative min-w-0">
@@ -4289,7 +4283,7 @@ export default function Library({ collectionId }: { collectionId?: string }) {
               return (
                 <div
                   key={file.id}
-                  className={hiddenActiveTrack ? 'hidden' : undefined}
+                  className={hiddenActiveTrack ? 'hidden' : theme.songRow}
                   ref={(element) => {
                     if (!element || file.id !== targetTrackId) return;
                     window.setTimeout(() => {
@@ -4344,125 +4338,24 @@ export default function Library({ collectionId }: { collectionId?: string }) {
         </div>
       </div>
       {activeTrack && (
-        <div className="fixed bottom-3 left-3 right-3 z-50 rounded-md border border-border/70 bg-[#10181e]/95 p-2 shadow-2xl shadow-black/45 backdrop-blur sm:bottom-4 sm:left-4 sm:right-4 sm:p-3 md:right-auto md:w-[min(360px,calc(100vw-2rem))]">
-          <div className="flex flex-col gap-2 sm:gap-3 md:flex-row md:items-center">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-[10px] font-semibold uppercase leading-tight tracking-wide text-muted-foreground sm:text-xs">Now Playing</h3>
-                  <button
-                    type="button"
-                    onClick={scrollToActiveCard}
-                    className="block max-w-full truncate text-left text-sm font-semibold leading-tight text-foreground hover:text-accent sm:text-base"
-                  >
-                    {activeTrack.name}
-                  </button>
-                </div>
-                <div className="flex shrink-0 items-center gap-1 sm:hidden">
-                  <button
-                    onClick={toggleMiniPlayer}
-                    className="flex h-9 w-10 items-center justify-center rounded bg-accent text-accent-foreground transition hover:bg-accent/90"
-                    aria-label={isPlaying ? `Pause ${activeTrack.name}` : `Play ${activeTrack.name}`}
-                  >
-                    {isPlaying ? (
-                      <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-                        <path d="M5 4h3v12H5V4zm7 0h3v12h-3V4z"/>
-                      </svg>
-                    ) : (
-                      <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-                        <path d="M8 5v10l8-5-8-5z"/>
-                      </svg>
-                    )}
-                  </button>
-                  <button
-                    onClick={cycleEndMode}
-                    className={`flex h-9 w-10 items-center justify-center rounded transition ${
-                      endMode !== 'stop' ? 'bg-accent text-accent-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'
-                    }`}
-                    aria-label={`${endModeLabel} for ${activeTrack.name}`}
-                    title={endModeLabel}
-                  >
-                    {endMode === 'next' ? (
-                      <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 12h14m-4-4 4 4-4 4" />
-                      </svg>
-                    ) : (
-                      <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3" />
-                      </svg>
-                    )}
-                  </button>
-                </div>
-              </div>
-              <p className="truncate text-sm text-muted-foreground">
-                {[...getTags(activeTrack, 'instruments', 'instrument'), ...getTags(activeTrack, 'vibes', 'vibe'), activeTrack.finish || ''].filter(Boolean).map(displayTag).join(' · ') || 'No tags'}
-              </p>
-              <div
-                className="mt-2 h-3 w-full cursor-pointer overflow-hidden rounded-full border border-border/30 bg-[#0b0f14]"
-                onPointerDown={seekMiniPlayer}
-                role="slider"
-                aria-label={`Seek ${activeTrack.name}`}
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(progress)}
-              >
-                <div className="h-full bg-accent transition-all duration-200" style={{ width: `${progress}%` }} />
-              </div>
-              <label className="mt-2 flex items-center gap-2 text-[11px] text-muted-foreground">
-                <span className="shrink-0">Vol</span>
-                <input
-                  type="range"
-                  min="0"
-                  max="1"
-                  step="0.01"
-                  value={miniVolume}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => event.stopPropagation()}
-                  onInput={(event) => updateMiniVolume(Number(event.currentTarget.value))}
-                  onChange={(event) => updateMiniVolume(Number(event.currentTarget.value))}
-                  className="h-1.5 min-w-0 flex-1 accent-accent"
-                  aria-label={`Volume for ${activeTrack.name}`}
-                />
-                <span className="w-8 shrink-0 text-right tabular-nums">{Math.round(miniVolume * 100)}</span>
-              </label>
-            </div>
-            <div className="hidden items-center gap-2 sm:flex">
-              <button
-                onClick={toggleMiniPlayer}
-              className="flex h-10 w-12 items-center justify-center rounded border border-accent/50 bg-accent/85 text-accent-foreground transition hover:bg-accent"
-                aria-label={isPlaying ? `Pause ${activeTrack.name}` : `Play ${activeTrack.name}`}
-              >
-                {isPlaying ? (
-                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-                    <path d="M5 4h3v12H5V4zm7 0h3v12h-3V4z"/>
-                  </svg>
-                ) : (
-                  <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20" aria-hidden="true">
-                    <path d="M8 5v10l8-5-8-5z"/>
-                  </svg>
-                )}
-              </button>
-              <button
-                onClick={cycleEndMode}
-                className={`flex h-10 w-12 items-center justify-center rounded transition ${
-                  endMode !== 'stop' ? 'bg-accent text-accent-foreground' : 'bg-muted text-muted-foreground hover:bg-muted/80'
-                }`}
-                aria-label={`${endModeLabel} for ${activeTrack.name}`}
-                title={endModeLabel}
-              >
-                {endMode === 'next' ? (
-                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 12h14m-4-4 4 4-4 4" />
-                  </svg>
-                ) : (
-                  <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 1l4 4-4 4M3 11V9a4 4 0 014-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 01-4 4H3" />
-                  </svg>
-                )}
-              </button>
-            </div>
-          </div>
-        </div>
+        <MiniPlayer
+          trackId={activeTrack.id}
+          playerRef={activeWaveSurferRef}
+          name={activeTrack.name}
+          tags={[...getTags(activeTrack, 'instruments', 'instrument'), ...getTags(activeTrack, 'vibes', 'vibe'), activeTrack.finish || ''].filter(Boolean).map(displayTag).join(' · ') || 'No tags'}
+          peaks={activeTrack.waveformPeaks?.[0]}
+          progress={progress}
+          time={`${formatDuration(miniDuration * progress / 100) || '0:00'} / ${formatDuration(miniDuration) || '–:––'}`}
+          playing={isPlaying}
+          volume={miniVolume}
+          mode={endMode}
+          onCycle={cycleEndMode}
+          onToggle={toggleMiniPlayer}
+          onLocate={scrollToActiveCard}
+          onSeek={seekMiniPlayer}
+          onVolume={updateMiniVolume}
+          onMuteToggle={() => updateMiniVolume(miniVolume > 0 ? 0 : lastAudibleVolume.current)}
+        />
       )}
     </div>
     </div>

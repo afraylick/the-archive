@@ -11,8 +11,18 @@
   border-color: #ffffff07;
 }
 
+.songRow ~ .songRow {
+  margin-top: 4px;
+}
+
+.songRow:nth-child(even of .songRow) {
+  --song-tint: #ffffff05;
+}
+
 .theme :global(.audio-card) {
-  background: linear-gradient(120deg, color-mix(in srgb, var(--archive-pane) 91%, transparent), color-mix(in srgb, var(--archive-pane-deep) 91%, transparent));
+  background:
+    linear-gradient(var(--song-tint, transparent), var(--song-tint, transparent)),
+    linear-gradient(120deg, color-mix(in srgb, var(--archive-pane) 91%, transparent), color-mix(in srgb, var(--archive-pane-deep) 91%, transparent));
   border-color: #ffffff07;
   box-shadow: none;
 }
